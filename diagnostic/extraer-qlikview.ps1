@@ -112,9 +112,9 @@ function Get-DestinoConexion {
         if ($primero -notmatch '=') { $d.dsn = $primero.Trim('[', ']', ' ') }
     }
     if ($Texto -match '(?i)\b(?:DSN|Data Source)\s*=\s*([^;\]"]+)') { if (-not $d.dsn) { $d.dsn = $Matches[1].Trim() } }
-    if ($Texto -match '(?i)\b(?:SERVER|SERVERNAME|HOST)\s*=\s*([^;\]"]+)') { $d.servidor = $Matches[1].Trim() }
+    if ($Texto -match '(?i)\b(?:SERVER|SERVERNAME|HOST|SERVIDOR|NombreServidor)\s*=\s*([^;\]"]+)') { $d.servidor = $Matches[1].Trim() }
     if ($Texto -match '(?i)\bPORT\s*=\s*(\d+)') { $d.puerto = [int]$Matches[1] }
-    if ($Texto -match '(?i)\b(?:DATABASE|Initial Catalog|DBQ)\s*=\s*([^;\]"]+)') { $d.base = $Matches[1].Trim() }
+    if ($Texto -match '(?i)\b(?:DATABASE|Initial Catalog|DBQ|BaseDatos|BaseDeDatos)\s*=\s*([^;\]"]+)') { $d.base = $Matches[1].Trim() }
     if ($Texto -match '(?i)\b(?:UID|User ID)\s*=\s*([^;\]"]+)') { $d.usuario = $Matches[1].Trim() }
     if ($Texto -match '(?i)\b(?:DRIVER|Provider)\s*=\s*\{?([^;\]}]+)') { $d.driver = $Matches[1].Trim() }
     return $d
@@ -464,8 +464,13 @@ function Find-PistasConexion {
     $archivos = Find-ArchivosSeguro $raices '\.(udl|ini|config|cfg|conf|xml|dsn|properties)$' 4 60
     $patron = '(?i)(Provider\s*=|Data Source\s*=|Initial Catalog\s*=|Server\s*=|Servidor\s*=|Database\s*=|DSN\s*=|jdbc:|Host\s*=|BaseDatos|NombreServidor|ConnectionString)'
     $pistas = New-Object System.Collections.ArrayList
-    foreach ($f in $archivos) {
+    $reloj = [Diagnostics.Stopwatch]::StartNew()
+    $leidos = 0
+    # Primero .udl/.ini/.config (los .xml pueden ser miles, por ejemplo comprobantes electrónicos)
+    foreach ($f in @($archivos | Sort-Object { if ($_.Extension -eq '.xml') { 1 } else { 0 } })) {
+        if ($reloj.Elapsed.TotalSeconds -gt 60 -or $leidos -ge 800) { Write-Estado 'WARNING' 'Lectura de configuraciones cortada por tiempo'; break }
         if ($f.Length -gt 200KB -or $f.Name -match '^(desktop\.ini)$') { continue }
+        $leidos++
         $texto = Get-Seguro {
             if ($f.Extension -eq '.udl') { [IO.File]::ReadAllText($f.FullName, [Text.Encoding]::Unicode) } else { [IO.File]::ReadAllText($f.FullName) }
         } -Que "leer $($f.FullName)"
