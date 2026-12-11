@@ -19,9 +19,9 @@
   No abre puertos ni toca el firewall. Los .qvd solo se leen.
 
 .EXAMPLE
-  .\install-sync.ps1                        # tarea como SYSTEM (carpeta de QVD local)
+  .\install-sync.ps1        # busca la carpeta de los .qvd y propone el usuario de Windows
 .EXAMPLE
-  .\install-sync.ps1 -Usuario EQUIPO\usuario  # tarea con un usuario (carpeta de QVD en la red)
+  .\install-sync.ps1 -CarpetaQvd \\192.168.0.103\datos\QVD_Extract -Usuario EQUIPO\usuario
 .EXAMPLE
   .\install-sync.ps1 -CambiarClave          # después de regenerar la contraseña del robot
 .EXAMPLE
@@ -36,8 +36,11 @@ param(
     [string]$Config,
     [ValidateRange(1, 1440)]
     [int]$IntervaloMinutos = 5,
-    # Usuario de Windows para la tarea (por defecto SYSTEM). Ej: DOMINIO\svc_forja
+    # Usuario de Windows para la tarea. Si la carpeta está en la red y no se indica, se propone
+    # el usuario con la sesión abierta en la PC. Si la carpeta es local, por defecto SYSTEM.
     [string]$Usuario,
+    # Carpeta de los .qvd. Si no se indica, se usa la del config o se busca (ver "qvdBuscar" en el config).
+    [string]$CarpetaQvd,
     [switch]$SoloActualizar,
     [switch]$CambiarClave,
     [switch]$Desinstalar
@@ -65,6 +68,55 @@ function Save-Clave {
     } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
     Write-Paso 'Contraseña guardada cifrada (solo se puede descifrar en este equipo).' Green
 }
+# ¿Esta carpeta tiene los .qvd? (se reconoce por un archivo que siempre está)
+function Test-CarpetaQvd {
+    param([string]$Ruta, [string]$Clave)
+    if (-not $Ruta) { return $false }
+    try { return [IO.File]::Exists([IO.Path]::Combine($Ruta, $Clave)) } catch { return $false }
+}
+
+# Busca la carpeta de los .qvd: rutas conocidas en cada carpeta compartida de los servidores
+# indicados y en las unidades de red, y si no aparece, una búsqueda corta (3 niveles, máx. 90 s).
+# Solo lee nombres de carpetas.
+function Find-CarpetaQvd {
+    param($Buscar, [string]$Clave)
+    $candidatas = New-Object System.Collections.Generic.List[string]
+    foreach ($l in @($Buscar.local)) { if ($l) { $candidatas.Add([string]$l) } }
+
+    $raices = New-Object System.Collections.Generic.List[string]
+    foreach ($srv in @($Buscar.servidores)) {
+        if (-not $srv) { continue }
+        Write-Paso "  Carpetas compartidas de \\$srv ..."
+        foreach ($linea in @(& net.exe view "\\$srv" 2>$null)) {
+            if ($linea -match '^(.+?)\s{2,}(Disco|Disk)\b') { $raices.Add("\\$srv\" + $Matches[1].Trim()) }
+        }
+        $raices.Add("\\$srv\E$")   # recurso administrativo del disco E: (solo si hay permiso)
+    }
+    foreach ($linea in @(& net.exe use 2>$null)) {
+        if ($linea -match '(\\\\[^\s]+)') { $raices.Add($Matches[1]) }
+    }
+    $raices = @($raices | Select-Object -Unique)
+    if ($raices.Count) { Write-Paso ("  Recursos: " + ($raices -join ', ')) }
+
+    foreach ($r in $raices) { foreach ($rel in @($Buscar.rutas)) { if ($rel) { $candidatas.Add([IO.Path]::Combine($r, [string]$rel)) } } }
+    foreach ($c in ($candidatas | Select-Object -Unique)) {
+        if (Test-CarpetaQvd $c $Clave) { return $c }
+    }
+
+    Write-Paso '  No está en las rutas conocidas; buscando carpetas (hasta 90 segundos)...'
+    $limite = (Get-Date).AddSeconds(90)
+    $cola = New-Object System.Collections.Queue
+    foreach ($r in $raices) { $cola.Enqueue(@($r, 0)) }
+    while ($cola.Count -and (Get-Date) -lt $limite) {
+        $item = $cola.Dequeue()
+        if (Test-CarpetaQvd $item[0] $Clave) { return $item[0] }
+        if ($item[1] -ge 3) { continue }
+        try { $hijas = [IO.Directory]::GetDirectories($item[0]) } catch { continue }
+        foreach ($h in $hijas) { $cola.Enqueue(@($h, $item[1] + 1)) }
+    }
+    return $null
+}
+
 function Confirm-Paso {
     param([string]$Pregunta)
     $r = Read-Host "  $Pregunta (s/N)"
@@ -123,26 +175,56 @@ if (-not $SoloActualizar) {
     try { $cfg = Get-Content $Config -Raw -Encoding UTF8 | ConvertFrom-Json } catch { Write-Paso "config.json no es JSON válido: $($_.Exception.Message)" Red; exit 1 }
     if (-not $cfg.firebase.email -or -not $cfg.firebase.apiKey) { Write-Paso 'Faltan firebase.email y firebase.apiKey en el config.' Red; exit 1 }
 
+    # --- Carpeta de los .qvd ---
+    $clave = 'EncabezadoServer1.qvd'
+    if ($cfg.qvdBuscar -and $cfg.qvdBuscar.archivoClave) { $clave = [string]$cfg.qvdBuscar.archivoClave }
+    $carpeta = $CarpetaQvd
+    if (-not $carpeta -and $cfg.qvdFolder -and $cfg.qvdFolder -notmatch 'COMPLETAR') { $carpeta = [string]$cfg.qvdFolder }
+    if ($carpeta) { $carpeta = $carpeta.Trim().Trim('"').TrimEnd('\') }
+    # Unidad mapeada (Z:) -> ruta de red: la tarea programada no ve las unidades mapeadas.
+    if ($carpeta -match '^[A-Za-z]:') {
+        $disco = Get-CimInstance Win32_LogicalDisk -Filter ("DeviceID='{0}'" -f $carpeta.Substring(0, 2).ToUpper()) -ErrorAction SilentlyContinue
+        if ($disco -and $disco.DriveType -eq 4 -and $disco.ProviderName) { $carpeta = $disco.ProviderName + $carpeta.Substring(2) }
+    }
+    if (-not (Test-CarpetaQvd $carpeta $clave)) {
+        Write-Host ''
+        if ($carpeta) { Write-Paso "En $carpeta no está $clave." Yellow }
+        Write-Paso 'Buscando la carpeta de los .qvd...' White
+        $hallada = $null
+        if ($cfg.qvdBuscar) { $hallada = Find-CarpetaQvd -Buscar $cfg.qvdBuscar -Clave $clave }
+        if ($hallada) {
+            Write-Paso "Encontrada: $hallada" Green
+            if (-not (Confirm-Paso '¿Usar esta carpeta?')) { $hallada = $null }
+        }
+        if (-not $hallada) {
+            Write-Paso 'No la encontré. En QlikView es la variable vQVDExtract; escribila como ruta de red (\\servidor\carpeta\...).' Yellow
+            $hallada = (Read-Host '  Carpeta de los .qvd').Trim().Trim('"').TrimEnd('\')
+            if (-not (Test-CarpetaQvd $hallada $clave)) { Write-Paso "En $hallada no está $clave (o no hay permiso para leerla)." Red; exit 1 }
+        }
+        $carpeta = $hallada
+    }
+    $cfg | Add-Member -NotePropertyName qvdFolder -NotePropertyValue $carpeta -Force
+
+    # --- Usuario de la tarea ---
+    # Como SYSTEM la tarea entra a la red con la cuenta del equipo, que normalmente no tiene permiso
+    # en la carpeta compartida: hace falta un usuario de Windows que sí lo tenga.
+    if ($carpeta.StartsWith('\\') -and -not $Usuario) {
+        $sesion = [string](Get-CimInstance Win32_ComputerSystem).UserName   # quien tiene la sesión abierta, ej. EQUIPO\PC
+        Write-Host ''
+        Write-Paso 'La carpeta está en la red: la tarea tiene que correr con un usuario de Windows que pueda abrirla.' White
+        if ($sesion) {
+            $r = Read-Host "  Usuario para la tarea [Enter = $sesion]"
+            if ($r) { $Usuario = $r.Trim() } else { $Usuario = $sesion }
+        } else {
+            $Usuario = (Read-Host '  Usuario para la tarea (EQUIPO\usuario)').Trim()
+        }
+        if (-not $Usuario) { Write-Paso 'Sin usuario no se puede leer la carpeta de red.' Red; exit 1 }
+    }
+
     Write-Host ''
     Write-Paso 'Resumen:' White
     Write-Paso "  Carpeta de instalación : $Destino"
-    if ($cfg.qvdFolder -match 'COMPLETAR') { Write-Paso 'Falta completar "qvdFolder" en el config (carpeta de los .qvd).' Red; exit 1 }
-    if ($cfg.qvdFolder) {
-        Write-Paso "  Carpeta de QVD         : $($cfg.qvdFolder)"
-        if (-not (Test-Path -LiteralPath $cfg.qvdFolder)) { Write-Paso '  Atención: esa carpeta no existe o no es accesible desde esta sesión.' Yellow }
-        # Una tarea como SYSTEM no ve unidades mapeadas (Z:) y en carpetas de red entra con la cuenta
-        # del equipo, que normalmente no tiene permiso en el recurso compartido.
-        $esRed = $cfg.qvdFolder.StartsWith('\\')
-        if (-not $esRed -and $cfg.qvdFolder -match '^[A-Za-z]:') {
-            try { $esRed = ([IO.DriveInfo]$cfg.qvdFolder.Substring(0, 2)).DriveType -eq 'Network' } catch { $esRed = $false }
-        }
-        if ($esRed -and $cfg.qvdFolder -match '^[A-Za-z]:') {
-            Write-Paso '  Atención: es una unidad de red mapeada; la tarea no la verá. Usar la ruta UNC (\\SERVIDOR\carpeta) en qvdFolder.' Yellow
-        }
-        if ($esRed -and -not $Usuario) {
-            Write-Paso '  Atención: carpeta de red + tarea como SYSTEM: probablemente no tenga permiso. Recomendado: -Usuario EQUIPO\usuario.' Yellow
-        }
-    }
+    Write-Paso "  Carpeta de QVD         : $carpeta"
     Write-Paso "  Firebase               : proyecto $($cfg.firebase.projectId), usuario robot $($cfg.firebase.email)"
     Write-Paso "  Jobs                   : $(($cfg.jobs | ForEach-Object { "$($_.name) -> $($_.collection)" }) -join ', ')"
     Write-Paso "  Frecuencia             : cada $IntervaloMinutos minutos, como $(if ($Usuario) { $Usuario } else { 'SYSTEM' })"
@@ -242,9 +324,16 @@ $ajustes = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionT
 $descripcion = 'Forja Data Bridge: sincroniza los .qvd de QlikView hacia Firestore. Logs en ' + (Join-Path $Destino 'logs')
 
 if ($Usuario) {
-    $cred = Get-Credential -UserName $Usuario -Message 'Contraseña de Windows del usuario que ejecutará la tarea'
-    Register-ScheduledTask -TaskName $tarea -TaskPath $rutaTarea -Action $accion -Trigger $disparador -Settings $ajustes `
-        -User $cred.UserName -Password $cred.GetNetworkCredential().Password -RunLevel Limited -Description $descripcion -Force | Out-Null
+    $cred = Get-Credential -UserName $Usuario -Message "Contraseña de Windows de $Usuario (la usa la tarea para abrir la carpeta de red)"
+    if (-not $cred) { Write-Paso 'Cancelado.' Yellow; exit 1 }
+    try {
+        Register-ScheduledTask -TaskName $tarea -TaskPath $rutaTarea -Action $accion -Trigger $disparador -Settings $ajustes `
+            -User $cred.UserName -Password $cred.GetNetworkCredential().Password -RunLevel Limited -Description $descripcion -Force | Out-Null
+    } catch {
+        Write-Paso "No se pudo registrar la tarea con $Usuario : $($_.Exception.Message)" Red
+        Write-Paso 'Causas típicas: contraseña incorrecta, o el usuario no tiene contraseña (Windows no deja programar tareas con usuarios sin contraseña).' Yellow
+        exit 1
+    }
 } else {
     $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
     Register-ScheduledTask -TaskName $tarea -TaskPath $rutaTarea -Action $accion -Trigger $disparador -Settings $ajustes `

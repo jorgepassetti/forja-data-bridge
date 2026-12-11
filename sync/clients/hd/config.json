@@ -2,7 +2,22 @@
   "agentId": "hd-qlikview",
   "timezone": "America/Argentina/Buenos_Aires",
   "proxy": "",
-  "qvdFolder": "COMPLETAR: carpeta de vQVDExtract, ej. \\\\SERVIDOR\\Qlikview\\QVD",
+  "qvdFolder": "",
+  "qvdBuscar": {
+    "_ayuda": "Si qvdFolder está vacío, el instalador busca la carpeta: rutas en cada recurso compartido de estos servidores y en las unidades de red.",
+    "archivoClave": "EncabezadoServer1.qvd",
+    "servidores": [
+      "192.168.0.103"
+    ],
+    "rutas": [
+      "DesarrolloBI\\HAEDO\\QVD_Extract",
+      "HAEDO\\QVD_Extract",
+      "QVD_Extract"
+    ],
+    "local": [
+      "E:\\DesarrolloBI\\HAEDO\\QVD_Extract"
+    ]
+  },
   "firebase": {
     "projectId": "hd-distribuciones",
     "databaseId": "(default)",

@@ -8,13 +8,13 @@ Corre en una PC con Windows como tarea programada cada 5 minutos. Si QlikView no
 
 1. En GitHub: **Code → Download ZIP**. Antes de descomprimir: clic derecho en el ZIP → **Propiedades** → tildar **Desbloquear** → Aceptar.
 2. Descomprimir, por ejemplo en `C:\Temp\forja-data-bridge`.
-3. Editar `sync\clients\hd\config.json` y poner en `qvdFolder` la carpeta de los `.qvd` como **ruta de red** (`\\SERVIDOR\carpeta`, no `Z:\...`: la tarea programada no ve las unidades mapeadas).
-4. Tener la contraseña del **usuario robot** de Firebase. Se genera desde el repo del CRM con `npm run seed:sync-user --workspace=functions`, que la muestra una sola vez. Ese usuario solo puede escribir las ventas (`erp_*`) y su estado (`_bridge`): no puede leer ni tocar pedidos, chats ni usuarios.
-5. Clic derecho en `instalar-sync.bat` → **Ejecutar como administrador**. Si la carpeta de los `.qvd` está en otra máquina de la red, la tarea tiene que correr con un usuario de Windows que tenga acceso a ella:
+3. Tener la contraseña del **usuario robot** de Firebase. Se genera desde el repo del CRM con `npm run seed:sync-user --workspace=functions`, que la muestra una sola vez. Ese usuario solo puede escribir las ventas (`erp_*`) y su estado (`_bridge`): no puede leer ni tocar pedidos, chats ni usuarios.
+4. Clic derecho en `instalar-sync.bat` → **Ejecutar como administrador**, y responder lo que pregunta:
+   - **Carpeta de los `.qvd`**: la busca sola en los recursos compartidos de `192.168.0.103` y en las unidades de red (la reconoce porque tiene `EncabezadoServer1.qvd`) y pide confirmarla. Si no la encuentra, pide la ruta. En QlikView es la variable `vQVDExtract`.
+   - **Usuario de Windows para la tarea**: si la carpeta está en la red, propone el usuario con la sesión abierta en la PC (Enter para aceptarlo) y después pide **su contraseña de Windows**. El usuario tiene que tener contraseña.
+   - **Contraseña del robot** (paso 3).
 
-   ```powershell
-   .\installer\install-sync.ps1 -Usuario EQUIPO\usuario
-   ```
+   También se pueden pasar de entrada: `.\installer\install-sync.ps1 -CarpetaQvd \\servidor\carpeta\QVD_Extract -Usuario EQUIPO\usuario`. Dónde buscar se configura en `qvdBuscar` de `sync\clients\hd\config.json`.
 
 El instalador:
 - instala Node portable desde nodejs.org, con el SHA-256 y la firma digital verificados;
