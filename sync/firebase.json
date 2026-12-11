@@ -1,6 +1,8 @@
 {
+  "firestore": { "rules": "test/firestore.rules" },
   "emulators": {
     "firestore": { "port": 8089 },
+    "auth": { "port": 9199 },
     "ui": { "enabled": false }
   }
 }

@@ -7,6 +7,8 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { writeQvd, type Cell } from '../helpers/qvdWriter.js';
 
 const emu = process.env.FIRESTORE_EMULATOR_HOST!;
+const authEmu = process.env.FIREBASE_AUTH_EMULATOR_HOST!;
+const ROBOT = { email: 'robot@demo-forja.test', password: 'clave-del-robot-123' };
 const PROJECT = 'demo-forja';
 const bundle = resolve(__dirname, '../../dist/sync.cjs');
 const dir = mkdtempSync(join(tmpdir(), 'fdb-qvd-'));
@@ -33,8 +35,11 @@ function detalleServer1(precio: number, conRenglon2: boolean) {
   return qvd('DetalleServer1.qvd', DET, rows);
 }
 
-function runSync(cmd: string) {
-  const r = spawnSync(process.execPath, [bundle, cmd, '--config', join(dir, 'config.json')], { encoding: 'utf8', env: { ...process.env, TZ: 'America/Argentina/Buenos_Aires' } });
+function runSync(cmd: string, password = ROBOT.password, config = join(dir, 'config.json')) {
+  const r = spawnSync(process.execPath, [bundle, cmd, '--config', config], {
+    encoding: 'utf8',
+    env: { ...process.env, TZ: 'America/Argentina/Buenos_Aires', FORJA_FIREBASE_PASSWORD: password },
+  });
   return { code: r.status, out: r.stdout + r.stderr };
 }
 
@@ -45,8 +50,28 @@ async function getDoc(path: string) {
 }
 const n = (v: any) => (v ? Number(v.integerValue ?? v.doubleValue) : undefined);
 
-beforeAll(() => {
-  expect(emu, 'correr con npm run test:integration').toBeTruthy();
+/** Crea un usuario en el emulador de Auth; con claim role 'sync' si es el robot. */
+async function crearUsuario(email: string, password: string, claims?: Record<string, unknown>) {
+  const base = `http://${authEmu}/identitytoolkit.googleapis.com/v1`;
+  const r = await fetch(`${base}/accounts:signUp?key=demo`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ email, password, returnSecureToken: true }),
+  });
+  const { localId } = (await r.json()) as any;
+  if (claims) {
+    await fetch(`${base}/projects/${PROJECT}/accounts:update`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer owner' },
+      body: JSON.stringify({ localId, customAttributes: JSON.stringify(claims) }),
+    });
+  }
+}
+
+beforeAll(async () => {
+  expect(emu && authEmu, 'correr con npm run test:integration').toBeTruthy();
+  await crearUsuario(ROBOT.email, ROBOT.password, { role: 'sync' });
+  await crearUsuario('persona@demo-forja.test', 'otra-clave-123');
   mkdirSync(qvdDir);
   qvd('EncabezadoServer1.qvd', ENC, [
     [100, 1, 1, 1000, 1210, 10, 'C1', 'V1', 'V1', D(1), '2025-12', 'A-0001-100', 'Almacen Uno', 'SAN MARTIN 10', 'CENTRO'],
@@ -74,11 +99,25 @@ beforeAll(() => {
   const cfg = JSON.parse(readFileSync(resolve(__dirname, '../../clients/hd/config.json'), 'utf8'));
   cfg.qvdFolder = qvdDir;
   cfg.firebase.projectId = PROJECT;
+  cfg.firebase.apiKey = 'demo';
+  cfg.firebase.email = ROBOT.email;
   for (const j of cfg.jobs) j.transform = resolve(__dirname, '../../clients/hd', j.transform.split('#')[0]) + '#' + j.transform.split('#')[1];
   writeFileSync(join(dir, 'config.json'), JSON.stringify(cfg));
 });
 
 describe('sincronización desde QVD (reglas de HD)', () => {
+  it('sin contraseña, con contraseña equivocada o sin el rol de robot: error claro', () => {
+    expect(runSync('test', '').out).toMatch(/Falta la contraseña del usuario robot/);
+    expect(runSync('test', 'mala').out).toMatch(/rechazó el login del usuario robot .*incorrect/);
+    const otro = join(dir, 'config-persona.json');
+    const c = JSON.parse(readFileSync(join(dir, 'config.json'), 'utf8'));
+    c.firebase.email = 'persona@demo-forja.test';
+    writeFileSync(otro, JSON.stringify(c));
+    const r = runSync('test', 'otra-clave-123', otro);
+    expect(r.out).toMatch(/no le da permiso al usuario robot/);
+    expect(r.code).toBe(1);
+  });
+
   it('test valida los archivos y las transformaciones', () => {
     const r = runSync('test');
     expect(r.out).toContain('Todo OK');

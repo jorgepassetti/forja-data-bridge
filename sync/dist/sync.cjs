@@ -2,7 +2,7 @@
 
 // src/cli.ts
 var import_node_os = require("node:os");
-var import_node_fs6 = require("node:fs");
+var import_node_fs5 = require("node:fs");
 var import_node_path5 = require("node:path");
 
 // src/config.ts
@@ -71,7 +71,8 @@ function parseConfig(raw, baseDir) {
     firebase: {
       projectId: req(fb.projectId, "firebase.projectId"),
       databaseId: fb.databaseId ?? "(default)",
-      serviceAccountPath: fb.serviceAccountPath ? abs(fb.serviceAccountPath) : void 0,
+      apiKey: req(fb.apiKey, "firebase.apiKey"),
+      email: req(fb.email, "firebase.email"),
       statusCollection: fb.statusCollection ?? "_bridge"
     },
     stateDir: abs(c.stateDir ?? "./state"),
@@ -95,10 +96,6 @@ function loadConfig(path) {
   }
   return parseConfig(raw, (0, import_node_path.dirname)((0, import_node_path.resolve)(path)));
 }
-
-// src/firestore.ts
-var import_node_crypto = require("node:crypto");
-var import_node_fs2 = require("node:fs");
 
 // src/retry.ts
 var HttpError = class extends Error {
@@ -129,7 +126,6 @@ async function withRetry(fn, { attempts = 4, baseMs = 1e3, sleep = (ms) => new P
 }
 
 // src/firestore.ts
-var SCOPE = "https://www.googleapis.com/auth/datastore";
 function toValue(v, nested = false) {
   if (v === null || v === void 0) return { nullValue: null };
   if (typeof v === "boolean") return { booleanValue: v };
@@ -162,71 +158,52 @@ function toDocId(raw) {
   if (Buffer.byteLength(id, "utf8") > 1500) return null;
   return id;
 }
-var b64url = (b) => Buffer.from(b).toString("base64url");
-function buildJwt(sa, nowSec = Math.floor(Date.now() / 1e3)) {
-  const header = b64url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
-  const payload = b64url(
-    JSON.stringify({
-      iss: sa.client_email,
-      scope: SCOPE,
-      aud: sa.token_uri ?? "https://oauth2.googleapis.com/token",
-      iat: nowSec,
-      exp: nowSec + 3600
-    })
-  );
-  const signature = (0, import_node_crypto.createSign)("RSA-SHA256").update(`${header}.${payload}`).sign(sa.private_key);
-  return `${header}.${payload}.${b64url(signature)}`;
-}
-function readServiceAccount(path) {
-  let sa;
-  try {
-    sa = JSON.parse((0, import_node_fs2.readFileSync)(path, "utf8").replace(/^﻿/, ""));
-  } catch (e) {
-    throw new Error(`No se pudo leer la service account (${path}): ${e.code ?? e.message}`);
-  }
-  if (!sa.client_email || !sa.private_key) throw new Error("El archivo de service account no tiene client_email/private_key");
-  return sa;
-}
 var Firestore = class {
   constructor(opts) {
     this.opts = opts;
     const emu = opts.emulatorHost ?? process.env.FIRESTORE_EMULATOR_HOST;
-    this.emulator = Boolean(emu);
+    const authEmu = opts.authEmulatorHost ?? process.env.FIREBASE_AUTH_EMULATOR_HOST;
+    this.authUrl = authEmu ? `http://${authEmu}/identitytoolkit.googleapis.com/v1` : "https://identitytoolkit.googleapis.com/v1";
     this.baseUrl = emu ? `http://${emu}/v1` : "https://firestore.googleapis.com/v1";
     this.root = `projects/${opts.projectId}/databases/${opts.databaseId}/documents`;
   }
   token = null;
   baseUrl;
   root;
-  emulator;
-  sa = null;
+  authUrl;
   docName(path) {
     return `${this.root}/${path}`;
   }
+  /** ID token del robot (vale 1 hora; se renueva entrando de nuevo). */
   async getToken() {
-    if (this.emulator) return "owner";
-    if (this.token && this.token.exp - 60 > Date.now() / 1e3) return this.token.value;
-    if (!this.opts.serviceAccountPath) throw new Error("Falta firebase.serviceAccountPath en config.json");
-    this.sa ??= readServiceAccount(this.opts.serviceAccountPath);
-    const sa = this.sa;
+    if (this.token && this.token.exp - 120 > Date.now() / 1e3) return this.token.value;
+    const { apiKey, email, password } = this.opts;
+    if (!apiKey || !email) throw new Error("Faltan firebase.apiKey y firebase.email en config.json");
+    if (!password) throw new Error("Falta la contrase\xF1a del usuario robot (la pone run-sync.ps1; reinstalar o usar install-sync.ps1 -CambiarClave)");
     const res = await withRetry(
-      () => this.fetchJson(sa.token_uri ?? "https://oauth2.googleapis.com/token", {
+      () => this.fetchJson(`${this.authUrl}/accounts:signInWithPassword?key=${encodeURIComponent(apiKey)}`, {
         method: "POST",
-        headers: { "content-type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({
-          grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
-          assertion: buildJwt(sa)
-        }).toString()
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ email, password, returnSecureToken: true })
       })
     ).catch((e) => {
-      if (e instanceof HttpError && /invalid_grant/.test(e.body)) {
-        throw new Error(
-          "Google rechaz\xF3 la service account (invalid_grant). Causas t\xEDpicas: el reloj del servidor est\xE1 desfasado m\xE1s de unos minutos, o la clave fue revocada. Detalle: " + e.body.slice(0, 300)
-        );
+      if (e instanceof HttpError && e.status === 400) {
+        const code = /"message":\s*"([A-Z_]+)/.exec(e.body)?.[1] ?? "desconocido";
+        const motivos = {
+          INVALID_LOGIN_CREDENTIALS: "email o contrase\xF1a incorrectos (\xBFse regener\xF3 la contrase\xF1a? usar install-sync.ps1 -CambiarClave)",
+          INVALID_PASSWORD: "contrase\xF1a incorrecta (usar install-sync.ps1 -CambiarClave)",
+          EMAIL_NOT_FOUND: "el usuario robot no existe (crearlo con npm run seed:sync-user en el repo del CRM)",
+          USER_DISABLED: "el usuario robot est\xE1 deshabilitado en Firebase",
+          TOO_MANY_ATTEMPTS_TRY_LATER: "demasiados intentos fallidos; Firebase lo bloque\xF3 por un rato"
+        };
+        throw new Error(`Firebase rechaz\xF3 el login del usuario robot ${email}: ${motivos[code] ?? code}`);
+      }
+      if (e instanceof HttpError && e.status === 403 && /API key|API_KEY/i.test(e.body)) {
+        throw new Error("Firebase rechaz\xF3 la apiKey de config.json (revisar firebase.apiKey)");
       }
       throw e;
     });
-    this.token = { value: res.access_token, exp: Date.now() / 1e3 + Number(res.expires_in ?? 3600) };
+    this.token = { value: res.idToken, exp: Date.now() / 1e3 + Number(res.expiresIn ?? 3600) };
     return this.token.value;
   }
   async fetchJson(url, init) {
@@ -236,13 +213,20 @@ var Firestore = class {
     return text ? JSON.parse(text) : {};
   }
   async api(method, path, body) {
-    return withRetry(async () => {
-      const token = await this.getToken();
-      return this.fetchJson(`${this.baseUrl}/${path}`, {
+    const token = await this.getToken();
+    return withRetry(
+      () => this.fetchJson(`${this.baseUrl}/${path}`, {
         method,
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
         body: body === void 0 ? void 0 : JSON.stringify(body)
-      });
+      })
+    ).catch((e) => {
+      if (e instanceof HttpError && e.status === 403) {
+        throw new Error(
+          'Firestore no le da permiso al usuario robot. Revisar que tenga el claim role "sync" (npm run seed:sync-user) y que las reglas con erp_*/_bridge est\xE9n desplegadas. Detalle: ' + e.body.slice(0, 200)
+        );
+      }
+      throw e;
     });
   }
   /** Escribe hasta 500 operaciones en un commit atómico. Reintentar es seguro (son idempotentes). */
@@ -273,7 +257,7 @@ var Firestore = class {
 };
 
 // src/log.ts
-var import_node_fs3 = require("node:fs");
+var import_node_fs2 = require("node:fs");
 var import_node_path2 = require("node:path");
 function redact(text) {
   return text.replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, "[CLAVE PRIVADA OCULTA]").replace(/(password|passwd|pwd|secret|token|private_key)(["']?\s*[:=]\s*["']?)[^\s"',;]+/gi, "$1$2***").replace(/(\/\/[^/\s:@]+:)[^@\s/]+@/g, "$1***@").replace(/Bearer\s+[A-Za-z0-9._-]+/g, "Bearer ***");
@@ -282,7 +266,7 @@ var Logger = class {
   constructor(dir, quiet = false) {
     this.dir = dir;
     this.quiet = quiet;
-    if (dir) (0, import_node_fs3.mkdirSync)(dir, { recursive: true });
+    if (dir) (0, import_node_fs2.mkdirSync)(dir, { recursive: true });
   }
   log(level, msg, extra) {
     const line = redact(`${(/* @__PURE__ */ new Date()).toISOString()} ${level} ${msg}${extra ? " " + JSON.stringify(extra) : ""}`);
@@ -290,7 +274,7 @@ var Logger = class {
     if (this.dir) {
       const day = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
       try {
-        (0, import_node_fs3.appendFileSync)((0, import_node_path2.join)(this.dir, `sync-${day}.log`), line + "\n");
+        (0, import_node_fs2.appendFileSync)((0, import_node_path2.join)(this.dir, `sync-${day}.log`), line + "\n");
       } catch {
       }
     }
@@ -307,16 +291,16 @@ var Logger = class {
   cleanup(retentionDays) {
     if (!this.dir) return;
     const limit = Date.now() - retentionDays * 864e5;
-    for (const f of (0, import_node_fs3.readdirSync)(this.dir)) {
+    for (const f of (0, import_node_fs2.readdirSync)(this.dir)) {
       if (!/^sync-\d{4}-\d{2}-\d{2}\.log$/.test(f)) continue;
       const p = (0, import_node_path2.join)(this.dir, f);
-      if ((0, import_node_fs3.statSync)(p).mtimeMs < limit) (0, import_node_fs3.rmSync)(p, { force: true });
+      if ((0, import_node_fs2.statSync)(p).mtimeMs < limit) (0, import_node_fs2.rmSync)(p, { force: true });
     }
   }
 };
 
 // src/qvd.ts
-var import_node_fs4 = require("node:fs");
+var import_node_fs3 = require("node:fs");
 var decodeXml = (s) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n))).replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16))).replace(/&amp;/g, "&");
 function tag(xml, name) {
   const m = xml.match(new RegExp(`<${name}>([\\s\\S]*?)</${name}>`));
@@ -456,33 +440,33 @@ function readQvdBuffer(buf) {
   return { header, rows };
 }
 function readQvd(path) {
-  return readQvdBuffer((0, import_node_fs4.readFileSync)(path));
+  return readQvdBuffer((0, import_node_fs3.readFileSync)(path));
 }
 function fileSignature(path) {
-  const s = (0, import_node_fs4.statSync)(path);
+  const s = (0, import_node_fs3.statSync)(path);
   return `${s.size}-${Math.floor(s.mtimeMs)}`;
 }
 
 // src/state.ts
-var import_node_fs5 = require("node:fs");
+var import_node_fs4 = require("node:fs");
 var import_node_path3 = require("node:path");
 var emptyState = () => ({ cursor: null, hashes: {}, lastSuccessAt: null });
 function loadState(dir, job) {
   const file = (0, import_node_path3.join)(dir, `${job}.json`);
-  if (!(0, import_node_fs5.existsSync)(file)) return emptyState();
+  if (!(0, import_node_fs4.existsSync)(file)) return emptyState();
   try {
-    return { ...emptyState(), ...JSON.parse((0, import_node_fs5.readFileSync)(file, "utf8")) };
+    return { ...emptyState(), ...JSON.parse((0, import_node_fs4.readFileSync)(file, "utf8")) };
   } catch {
-    (0, import_node_fs5.renameSync)(file, `${file}.corrupt-${Date.now()}`);
+    (0, import_node_fs4.renameSync)(file, `${file}.corrupt-${Date.now()}`);
     return emptyState();
   }
 }
 function saveState(dir, job, state) {
-  (0, import_node_fs5.mkdirSync)(dir, { recursive: true });
+  (0, import_node_fs4.mkdirSync)(dir, { recursive: true });
   const file = (0, import_node_path3.join)(dir, `${job}.json`);
   const tmp = `${file}.tmp`;
-  (0, import_node_fs5.writeFileSync)(tmp, JSON.stringify(state));
-  (0, import_node_fs5.renameSync)(tmp, file);
+  (0, import_node_fs4.writeFileSync)(tmp, JSON.stringify(state));
+  (0, import_node_fs4.renameSync)(tmp, file);
 }
 function pidAlive(pid) {
   try {
@@ -493,32 +477,32 @@ function pidAlive(pid) {
   }
 }
 function acquireLock(dir, staleMs = 60 * 60 * 1e3) {
-  (0, import_node_fs5.mkdirSync)(dir, { recursive: true });
+  (0, import_node_fs4.mkdirSync)(dir, { recursive: true });
   const file = (0, import_node_path3.join)(dir, "sync.lock");
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const fd = (0, import_node_fs5.openSync)(file, "wx");
-      (0, import_node_fs5.writeFileSync)(fd, JSON.stringify({ pid: process.pid, startedAt: (/* @__PURE__ */ new Date()).toISOString() }));
-      (0, import_node_fs5.closeSync)(fd);
-      return () => (0, import_node_fs5.rmSync)(file, { force: true });
+      const fd = (0, import_node_fs4.openSync)(file, "wx");
+      (0, import_node_fs4.writeFileSync)(fd, JSON.stringify({ pid: process.pid, startedAt: (/* @__PURE__ */ new Date()).toISOString() }));
+      (0, import_node_fs4.closeSync)(fd);
+      return () => (0, import_node_fs4.rmSync)(file, { force: true });
     } catch (e) {
       if (e.code !== "EEXIST") throw e;
       let stale = false;
       try {
-        const info = JSON.parse((0, import_node_fs5.readFileSync)(file, "utf8"));
-        stale = !pidAlive(Number(info.pid)) || Date.now() - (0, import_node_fs5.statSync)(file).mtimeMs > staleMs;
+        const info = JSON.parse((0, import_node_fs4.readFileSync)(file, "utf8"));
+        stale = !pidAlive(Number(info.pid)) || Date.now() - (0, import_node_fs4.statSync)(file).mtimeMs > staleMs;
       } catch {
         stale = true;
       }
       if (!stale) return null;
-      (0, import_node_fs5.rmSync)(file, { force: true });
+      (0, import_node_fs4.rmSync)(file, { force: true });
     }
   }
   return null;
 }
 
 // src/sync.ts
-var import_node_crypto2 = require("node:crypto");
+var import_node_crypto = require("node:crypto");
 var import_node_module = require("node:module");
 var import_node_path4 = require("node:path");
 function rowHash(row) {
@@ -532,7 +516,7 @@ function rowHash(row) {
     }
     return v;
   };
-  return (0, import_node_crypto2.createHash)("sha1").update(JSON.stringify(norm(row))).digest("base64url").slice(0, 16);
+  return (0, import_node_crypto.createHash)("sha1").update(JSON.stringify(norm(row))).digest("base64url").slice(0, 16);
 }
 var JobRunner = class {
   constructor(cfg, fs, log) {
@@ -719,7 +703,9 @@ function newFirestore(cfg) {
   return new Firestore({
     projectId: cfg.firebase.projectId,
     databaseId: cfg.firebase.databaseId,
-    serviceAccountPath: cfg.firebase.serviceAccountPath
+    apiKey: cfg.firebase.apiKey,
+    email: cfg.firebase.email,
+    password: process.env.FORJA_FIREBASE_PASSWORD
   });
 }
 async function writeStatus(fs, cfg, results, startedAt) {
@@ -868,7 +854,7 @@ Uso: sync.cjs <run|test|dry-run|reset> --config <ruta config.json> [--job nombre
     if (cmd === "reset") {
       const jobs = opts.job ? [opts.job] : [];
       if (!jobs.length) throw new Error("Indic\xE1 --job <nombre>");
-      for (const j of jobs) (0, import_node_fs6.rmSync)((0, import_node_path5.join)(cfg.stateDir, `${j}.json`), { force: true });
+      for (const j of jobs) (0, import_node_fs5.rmSync)((0, import_node_path5.join)(cfg.stateDir, `${j}.json`), { force: true });
       log.info(`Estado de ${jobs.join(", ")} borrado: la pr\xF3xima corrida relee los archivos y reescribe todo`);
       return 0;
     }

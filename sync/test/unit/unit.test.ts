@@ -1,17 +1,16 @@
 import { mkdtempSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { generateKeyPairSync, createVerify } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { ConfigError, parseConfig } from '../../src/config.js';
-import { buildJwt, toDocId, toValue } from '../../src/firestore.js';
+import { toDocId, toValue } from '../../src/firestore.js';
 import { redact } from '../../src/log.js';
 import { HttpError, withRetry } from '../../src/retry.js';
 import { acquireLock, loadState, saveState } from '../../src/state.js';
 import { rowHash } from '../../src/sync.js';
 
 const job = { name: 'ventas', collection: 'erp_ventas', files: ['Ventas.qvd'], idFields: ['Nro'], transform: 'transform.cjs#ventas' };
-const base = { qvdFolder: '\\\\SRV\\QVD', firebase: { projectId: 'p' }, jobs: [job] };
+const base = { qvdFolder: '\\\\SRV\\QVD', firebase: { projectId: 'p', apiKey: 'k', email: 'robot@x.com' }, jobs: [job] };
 
 describe('config', () => {
   it('aplica valores por defecto y resuelve el transform contra la carpeta del config', () => {
@@ -22,6 +21,7 @@ describe('config', () => {
     expect(c.jobs[0].transform).toBe('/base/transform.cjs#ventas');
     expect(c.stateDir).toBe('/base/state');
     expect(c.firebase.statusCollection).toBe('_bridge');
+    expect(() => parseConfig({ ...base, firebase: { projectId: 'p', apiKey: 'k' } }, '/')).toThrow(/firebase.email/);
   });
 
   it('exige files, idFields y qvdFolder para rutas relativas', () => {
@@ -59,13 +59,6 @@ describe('conversión a Firestore', () => {
     expect(toDocId('42')).toBe('42');
   });
 
-  it('firma un JWT verificable', () => {
-    const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
-    const jwt = buildJwt({ client_email: 'x@y.iam', private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }) as string }, 1000);
-    const [h, p, s] = jwt.split('.');
-    expect(JSON.parse(Buffer.from(p, 'base64url').toString())).toMatchObject({ iss: 'x@y.iam', iat: 1000, exp: 4600 });
-    expect(createVerify('RSA-SHA256').update(`${h}.${p}`).verify(publicKey, Buffer.from(s, 'base64url'))).toBe(true);
-  });
 });
 
 describe('hash, redacción, reintentos', () => {

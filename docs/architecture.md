@@ -4,7 +4,7 @@
  Red del cliente                                        Google Cloud
 ┌──────────────────────────────────────────┐         ┌──────────────────────┐
 │ \\SERVIDOR\...\*.qvd  (QlikView los      │         │                      │
-│     ▲                  recarga; se leen) │  HTTPS  │ oauth2.googleapis.com│
+│     ▲                  recarga; se leen) │  HTTPS  │ identitytoolkit login│
 │     │  Task Scheduler cada 5 min         │ saliente│ firestore.googleapis │
 │ run-sync.ps1 ──► node.exe sync.cjs ──────┼────────►│   colecciones erp_*  │
 │                                          │   443   │   _bridge/<agentId>  │
@@ -20,10 +20,10 @@ Nada entra a la red del cliente: el agente solo abre conexiones salientes.
 | Origen | Los `.qvd` que QlikView ya genera | Es la misma información que ven en QlikView; no hace falta acceso a la base del ERP |
 | Runtime | `node.exe` **portable** (zip oficial) en `C:\ForjaDataBridge\runtime\node` | No requiere MSI, PATH ni tocar el Node que el cliente pudiera tener |
 | Distribución | Un solo archivo `sync/dist/sync.cjs` (esbuild), versionado en el repo y sin dependencias | La PC no necesita `npm install` ni acceso al registry de npm |
-| Firestore | API REST (`documents:commit`) + JWT de la service account firmado con `crypto` nativo | `firebase-admin`/gRPC no se empaqueta bien en un solo archivo y pesa ~50 MB |
+| Firestore | API REST (`documents:commit`) con el ID token del usuario robot | `firebase-admin`/gRPC no se empaqueta bien en un solo archivo y pesa ~50 MB |
 | Programación | Windows Task Scheduler, `MultipleInstances=IgnoreNew`, límite 30 min | Sobrevive reinicios, no necesita un servicio residente, fácil de ver y deshabilitar |
 | Ejecución única | Task Scheduler + archivo `state/sync.lock` (detecta locks huérfanos por PID) | También cubre ejecuciones manuales en paralelo |
-| Service account | `secrets\service-account.json`, ACL solo SYSTEM + Administradores (+ usuario de la tarea) | Rol mínimo: *Cloud Datastore User* en el proyecto |
+| Credencial | Usuario robot de Firebase Auth (claim `role: 'sync'`, sin perfil en `users/`). Contraseña cifrada con DPAPI en `secrets\firebase-password.bin`, ACL solo SYSTEM + Administradores (+ usuario de la tarea) | Una service account ignora las reglas y puede todo en la base. El robot pasa por las reglas: solo escribe `erp_*` y `_bridge`, no lee nada del CRM |
 | Usuario de la tarea | `-Usuario` con acceso a la carpeta de red | SYSTEM no ve unidades mapeadas y entra a la red como la cuenta del equipo |
 | Proxy | `"proxy"` en config → `HTTPS_PROXY` + `NODE_USE_ENV_PROXY=1` | Soporte nativo de Node ≥ 22.21 / 24 |
 | Inspección TLS | `node --use-system-ca` | Node confía en los certificados raíz instalados en Windows |
@@ -87,6 +87,6 @@ En `_bridge/<agentId>` queda la última corrida: duración, `ok`, `lastSuccessAt
 ## Pendiente
 
 1. La carpeta real de los `.qvd` (`vQVDExtract` en QlikView) y validar el lector con archivos reales.
-2. Reglas de Firestore para las colecciones `erp_*`. El agente escribe con la service account, que no pasa por las reglas; los clientes del CRM sí.
+2. Desplegar las reglas con `erp_*`/`_bridge` (están en `firestore.rules` del CRM y de flota) y crear el robot con `npm run seed:sync-user`.
 3. Alertas: una Cloud Function programada que avise si `_bridge/<agentId>.lastSuccessAt` tiene más de X minutos.
 4. Validar los scripts de PowerShell en un Windows real.

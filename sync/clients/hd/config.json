@@ -6,7 +6,8 @@
   "firebase": {
     "projectId": "hd-distribuciones",
     "databaseId": "(default)",
-    "serviceAccountPath": "secrets/service-account.json",
+    "apiKey": "AIzaSyD71vFz75XatPZd2SKhnCr_3hZ9PIuf_gk",
+    "email": "sync-hd@hd-distribuciones.firebaseapp.com",
     "statusCollection": "_bridge"
   },
   "stateDir": "state",
@@ -16,62 +17,111 @@
     {
       "name": "ventas",
       "collection": "erp_ventas",
-      "files": ["EncabezadoServer1.qvd", "EncabezadoServer2.qvd"],
-      "idFields": ["base", "NroMovVenta"],
+      "files": [
+        "EncabezadoServer1.qvd",
+        "EncabezadoServer2.qvd"
+      ],
+      "idFields": [
+        "base",
+        "NroMovVenta"
+      ],
       "transform": "transform.cjs#ventas",
-      "params": { "desde": "2024-01-01" },
+      "params": {
+        "desde": "2024-01-01"
+      },
       "deleteMissing": true
     },
     {
       "name": "ventasDetalle",
       "collection": "erp_ventasDetalle",
-      "files": ["DetalleServer1.qvd", "DetalleServer2.qvd"],
-      "dependsOn": ["EncabezadoServer1.qvd", "EncabezadoServer2.qvd"],
-      "idFields": ["base", "NroMovVenta", "NroRenglon"],
+      "files": [
+        "DetalleServer1.qvd",
+        "DetalleServer2.qvd"
+      ],
+      "dependsOn": [
+        "EncabezadoServer1.qvd",
+        "EncabezadoServer2.qvd"
+      ],
+      "idFields": [
+        "base",
+        "NroMovVenta",
+        "NroRenglon"
+      ],
       "transform": "transform.cjs#ventasDetalle",
-      "params": { "desde": "2024-01-01" },
+      "params": {
+        "desde": "2024-01-01"
+      },
       "deleteMissing": true
     },
     {
       "name": "clientes",
       "collection": "erp_clientes",
-      "files": ["Ven_Clientes.qvd"],
-      "dependsOn": ["Com_Proveedores.qvd", "ZonaRep.qvd", "Stk_ListaPrecios.qvd", "Ven_VendedorCliente.qvd"],
-      "idFields": ["KeyClienteMaestro"],
+      "files": [
+        "Ven_Clientes.qvd"
+      ],
+      "dependsOn": [
+        "Com_Proveedores.qvd",
+        "ZonaRep.qvd",
+        "Stk_ListaPrecios.qvd",
+        "Ven_VendedorCliente.qvd"
+      ],
+      "idFields": [
+        "KeyClienteMaestro"
+      ],
       "transform": "transform.cjs#clientes",
       "deleteMissing": true
     },
     {
       "name": "articulos",
       "collection": "erp_articulos",
-      "files": ["StkFer_Articulos.qvd"],
-      "dependsOn": ["Stk_TiposArticulos.qvd"],
-      "idFields": ["CodArticulo"],
+      "files": [
+        "StkFer_Articulos.qvd"
+      ],
+      "dependsOn": [
+        "Stk_TiposArticulos.qvd"
+      ],
+      "idFields": [
+        "CodArticulo"
+      ],
       "transform": "transform.cjs#articulos",
       "deleteMissing": true
     },
     {
       "name": "listasPrecios",
       "collection": "erp_listasPrecios",
-      "files": ["Stk_ListaPrecios.qvd"],
-      "idFields": ["CodListaPrecios"],
+      "files": [
+        "Stk_ListaPrecios.qvd"
+      ],
+      "idFields": [
+        "CodListaPrecios"
+      ],
       "transform": "transform.cjs#listasPrecios",
       "deleteMissing": true
     },
     {
       "name": "zonas",
       "collection": "erp_zonas",
-      "files": ["ZonaRep.qvd"],
-      "idFields": ["Codigo"],
+      "files": [
+        "ZonaRep.qvd"
+      ],
+      "idFields": [
+        "Codigo"
+      ],
       "transform": "transform.cjs#zonas",
       "deleteMissing": true
     },
     {
       "name": "vendedores",
       "collection": "erp_vendedores",
-      "files": ["Com_Proveedores.qvd"],
-      "dependsOn": ["Ven_Clientes.qvd"],
-      "idFields": ["CodVendedor"],
+      "files": [
+        "Com_Proveedores.qvd"
+      ],
+      "dependsOn": [
+        "Ven_Clientes.qvd"
+      ],
+      "idFields": [
+        "CodVendedor"
+      ],
       "transform": "transform.cjs#vendedores",
       "deleteMissing": true
     }

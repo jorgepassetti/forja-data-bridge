@@ -8,7 +8,7 @@
     "build": "esbuild src/cli.ts --bundle --platform=node --target=node20 --format=cjs --outfile=dist/sync.cjs --legal-comments=none",
     "typecheck": "tsc --noEmit",
     "test": "vitest run test/unit",
-    "test:integration": "firebase emulators:exec --only firestore --project demo-forja \"vitest run test/integration\""
+    "test:integration": "firebase emulators:exec --only firestore,auth --project demo-forja \"vitest run test/integration\""
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

@@ -3,7 +3,9 @@
   Forja Data Bridge - Lanza el sincronizador (lo ejecuta el Programador de tareas).
 
 .DESCRIPTION
-  Vive en <instalación>\app\. Ejecuta app\sync.cjs con el node portable de runtime\node.
+  Vive en <instalación>\app\. Descifra la contraseña del usuario robot de Firebase (DPAPI de la
+  máquina, secrets\firebase-password.bin), se la pasa a Node SOLO como variable de entorno del
+  proceso y ejecuta app\sync.cjs con el node portable de runtime\node.
 
 .EXAMPLE
   .\run-sync.ps1                 # sincroniza (lo que hace la tarea programada)
@@ -20,6 +22,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $raiz = Split-Path $PSScriptRoot -Parent
 $logWrapper = Join-Path $raiz 'logs\wrapper.log'
+$entropia = [Text.Encoding]::UTF8.GetBytes('ForjaDataBridge/firebase')
 
 function Write-Log {
     param([string]$t)
@@ -35,6 +38,13 @@ try {
     $bundle = Join-Path $PSScriptRoot 'sync.cjs'
     $config = Join-Path $raiz 'config.json'
     foreach ($f in $node, $bundle, $config) { if (-not (Test-Path $f)) { throw "Falta $f" } }
+
+    $bin = Join-Path $raiz 'secrets\firebase-password.bin'
+    if (-not (Test-Path $bin)) { throw "Falta $bin (instalar o usar install-sync.ps1 -CambiarClave)" }
+    Add-Type -AssemblyName System.Security
+    $plano = [Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($bin), $entropia, 'LocalMachine')
+    $env:FORJA_FIREBASE_PASSWORD = [Text.Encoding]::UTF8.GetString($plano)
+    [Array]::Clear($plano, 0, $plano.Length)
 
     # Proxy opcional definido en config.json ("proxy": "http://servidor:puerto")
     $cfg = Get-Content $config -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -54,5 +64,7 @@ try {
     Write-Log ("ERROR wrapper: " + $_.Exception.Message)
     Write-Host ("ERROR: " + $_.Exception.Message) -ForegroundColor Red
     $codigo = 1
+} finally {
+    Remove-Item Env:\FORJA_FIREBASE_PASSWORD -ErrorAction SilentlyContinue
 }
 exit $codigo

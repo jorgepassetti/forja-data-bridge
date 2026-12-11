@@ -9,17 +9,17 @@ Corre en una PC con Windows como tarea programada cada 5 minutos. Si QlikView no
 1. En GitHub: **Code → Download ZIP**. Antes de descomprimir: clic derecho en el ZIP → **Propiedades** → tildar **Desbloquear** → Aceptar.
 2. Descomprimir, por ejemplo en `C:\Temp\forja-data-bridge`.
 3. Editar `sync\clients\hd\config.json` y poner en `qvdFolder` la carpeta de los `.qvd` como **ruta de red** (`\\SERVIDOR\carpeta`, no `Z:\...`: la tarea programada no ve las unidades mapeadas).
-4. Tener el JSON de una **service account** de Firebase con rol *Cloud Datastore User*.
-5. Clic derecho en `instalar-sync.bat` → **Ejecutar como administrador**. Para que la tarea pueda leer la carpeta de red, conviene que corra con un usuario de Windows que tenga acceso:
+4. Tener la contraseña del **usuario robot** de Firebase. Se genera desde el repo del CRM con `npm run seed:sync-user --workspace=functions`, que la muestra una sola vez. Ese usuario solo puede escribir las ventas (`erp_*`) y su estado (`_bridge`): no puede leer ni tocar pedidos, chats ni usuarios.
+5. Clic derecho en `instalar-sync.bat` → **Ejecutar como administrador**. Si la carpeta de los `.qvd` está en otra máquina de la red, la tarea tiene que correr con un usuario de Windows que tenga acceso a ella:
 
    ```powershell
-   .\installer\install-sync.ps1 -ServiceAccount D:\clave-firebase.json -Usuario EQUIPO\usuario
+   .\installer\install-sync.ps1 -Usuario EQUIPO\usuario
    ```
 
 El instalador:
 - instala Node portable desde nodejs.org, con el SHA-256 y la firma digital verificados;
 - copia todo a `C:\ForjaDataBridge`;
-- guarda la service account en una carpeta que solo leen SYSTEM, Administradores y el usuario de la tarea;
+- guarda la contraseña del robot cifrada con Windows (DPAPI: copiada a otra PC no sirve), en una carpeta que solo leen SYSTEM, Administradores y el usuario de la tarea;
 - ejecuta una **prueba completa**: lee los `.qvd`, corre las transformaciones y escribe y lee en Firestore;
 - recién después registra la tarea `\Forja\ForjaDataBridge-Sync`.
 
@@ -31,6 +31,7 @@ C:\ForjaDataBridge\app\run-sync.ps1 -Comando dry-run   # ver qué escribiría, s
 C:\ForjaDataBridge\app\run-sync.ps1                    # sincronizar ahora
 C:\ForjaDataBridge\runtime\node\node.exe C:\ForjaDataBridge\app\sync.cjs inspect-qvd \\SERVIDOR\carpeta\ZonaRep.qvd   # campos y 5 filas de un QVD
 .\installer\install-sync.ps1 -SoloActualizar           # actualizar el programa
+.\installer\install-sync.ps1 -CambiarClave             # después de regenerar la contraseña del robot
 .\installer\install-sync.ps1 -Desinstalar
 ```
 
@@ -51,16 +52,17 @@ Las reglas están en [sync/clients/hd/transform.cjs](sync/clients/hd/transform.c
 ## Seguridad
 
 - Los `.qvd` solo se leen. No se modifica QlikView, el ERP, el firewall, los puertos ni los servicios.
-- Solo hace conexiones **salientes** HTTPS a `oauth2.googleapis.com` y `firestore.googleapis.com`.
+- Solo hace conexiones **salientes** HTTPS a `identitytoolkit.googleapis.com` (login) y `firestore.googleapis.com`.
+- Entra como un usuario robot al que las reglas de Firestore solo le permiten escribir `erp_*` y `_bridge`. Si alguien se llevara su contraseña, no podría ver ni borrar los datos del CRM. Para cortarle el acceso: Firebase Console → Authentication → deshabilitar el usuario.
 - Nada se instala sin confirmación. Los secretos se ocultan en los logs.
-- **No compartir nunca** el JSON de la service account ni el contenido de `C:\ForjaDataBridge\secrets\`.
+- **No compartir nunca** la contraseña del robot ni el contenido de `C:\ForjaDataBridge\secrets\`.
 
 ## Desarrollo
 
 ```bash
 cd sync && npm install
 npm test                    # unitarias
-npm run test:integration    # .qvd generados + emulador de Firestore (requiere Java 21)
+npm run test:integration    # .qvd generados + emuladores de Firestore (con reglas) y Auth (requiere Java 21)
 npm run build               # regenera sync/dist/sync.cjs (se versiona: la PC no necesita npm)
 ```
 

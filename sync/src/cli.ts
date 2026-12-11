@@ -29,7 +29,9 @@ function newFirestore(cfg: Config) {
   return new Firestore({
     projectId: cfg.firebase.projectId,
     databaseId: cfg.firebase.databaseId,
-    serviceAccountPath: cfg.firebase.serviceAccountPath,
+    apiKey: cfg.firebase.apiKey,
+    email: cfg.firebase.email,
+    password: process.env.FORJA_FIREBASE_PASSWORD,
   });
 }
 

@@ -9,15 +9,21 @@
     2. Copia el sincronizador (sync\dist\sync.cjs), el lanzador, config.json y los
        archivos de transformación que el config use (ej. transform.cjs)
     3. Instala Node portable (install-node.ps1) si hace falta
-    4. Guarda la service account de Firebase en secrets\service-account.json
-       y restringe la carpeta secrets a SYSTEM y Administradores (+ el usuario de la tarea).
+    4. Pide la contraseña del usuario robot de Firebase (npm run seed:sync-user en el repo del CRM),
+       la guarda cifrada con DPAPI en secrets\firebase-password.bin y restringe la carpeta secrets
+       a SYSTEM y Administradores (+ el usuario de la tarea).
+       El robot solo puede escribir las colecciones erp_* y _bridge (lo imponen las reglas de Firestore).
     5. Ejecuta "test" (archivos .qvd + Firestore) antes de programar nada
     6. Registra la tarea \Forja\ForjaDataBridge-Sync cada N minutos
 
   No abre puertos ni toca el firewall. Los .qvd solo se leen.
 
 .EXAMPLE
-  .\install-sync.ps1 -ServiceAccount D:\clave-firebase.json -Usuario EQUIPO\usuario
+  .\install-sync.ps1                        # tarea como SYSTEM (carpeta de QVD local)
+.EXAMPLE
+  .\install-sync.ps1 -Usuario EQUIPO\usuario  # tarea con un usuario (carpeta de QVD en la red)
+.EXAMPLE
+  .\install-sync.ps1 -CambiarClave          # después de regenerar la contraseña del robot
 .EXAMPLE
   .\install-sync.ps1 -SoloActualizar        # reemplaza solo el programa (después de bajar una versión nueva)
 .EXAMPLE
@@ -28,13 +34,12 @@ param(
     [string]$Destino = 'C:\ForjaDataBridge',
     # config.json ya editado (por defecto sync\clients\hd\config.json del kit)
     [string]$Config,
-    # JSON de la service account de Firebase
-    [string]$ServiceAccount,
     [ValidateRange(1, 1440)]
     [int]$IntervaloMinutos = 5,
     # Usuario de Windows para la tarea (por defecto SYSTEM). Ej: DOMINIO\svc_forja
     [string]$Usuario,
     [switch]$SoloActualizar,
+    [switch]$CambiarClave,
     [switch]$Desinstalar
 )
 
@@ -42,8 +47,24 @@ $ErrorActionPreference = 'Stop'
 $kit = Split-Path $PSScriptRoot -Parent
 $tarea = 'ForjaDataBridge-Sync'
 $rutaTarea = '\Forja\'
+$entropia = [Text.Encoding]::UTF8.GetBytes('ForjaDataBridge/firebase')
 
 function Write-Paso { param([string]$t, [string]$c = 'Gray') Write-Host "  $t" -ForegroundColor $c }
+# Pide la contraseña del robot y la guarda cifrada con DPAPI de la máquina (copiada a otro equipo no sirve).
+function Save-Clave {
+    param([string]$Carpeta, [string]$Email)
+    $clave = Read-Host -AsSecureString "  Contraseña del usuario robot $Email"
+    if ($clave.Length -eq 0) { Write-Paso 'No se ingresó la contraseña.' Red; exit 1 }
+    Add-Type -AssemblyName System.Security
+    $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($clave)
+    try {
+        $bytes = [Text.Encoding]::UTF8.GetBytes([Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr))
+        $cifrado = [Security.Cryptography.ProtectedData]::Protect($bytes, $entropia, 'LocalMachine')
+        [IO.File]::WriteAllBytes((Join-Path $Carpeta 'firebase-password.bin'), $cifrado)
+        [Array]::Clear($bytes, 0, $bytes.Length)
+    } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+    Write-Paso 'Contraseña guardada cifrada (solo se puede descifrar en este equipo).' Green
+}
 function Confirm-Paso {
     param([string]$Pregunta)
     $r = Read-Host "  $Pregunta (s/N)"
@@ -76,6 +97,18 @@ if ($Desinstalar) {
 }
 
 # ---------------------------------------------------------------------------
+# Cambiar la contraseña del robot (después de npm run seed:sync-user)
+# ---------------------------------------------------------------------------
+if ($CambiarClave) {
+    $cfgInst = Join-Path $Destino 'config.json'
+    if (-not (Test-Path $cfgInst)) { Write-Paso "No hay una instalación en $Destino." Red; exit 1 }
+    $cfgActual = Get-Content $cfgInst -Raw -Encoding UTF8 | ConvertFrom-Json
+    Save-Clave -Carpeta (Join-Path $Destino 'secrets') -Email $cfgActual.firebase.email
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Destino 'app\run-sync.ps1') -Comando test
+    exit $LASTEXITCODE
+}
+
+# ---------------------------------------------------------------------------
 # Validaciones previas
 # ---------------------------------------------------------------------------
 $bundle = Join-Path $kit 'sync\dist\sync.cjs'
@@ -88,14 +121,7 @@ if (-not $SoloActualizar) {
         exit 1
     }
     try { $cfg = Get-Content $Config -Raw -Encoding UTF8 | ConvertFrom-Json } catch { Write-Paso "config.json no es JSON válido: $($_.Exception.Message)" Red; exit 1 }
-    if (-not $ServiceAccount) { $ServiceAccount = Read-Host '  Ruta del JSON de la service account de Firebase' }
-    $ServiceAccount = $ServiceAccount.Trim('"')
-    if (-not (Test-Path $ServiceAccount)) { Write-Paso "No existe $ServiceAccount" Red; exit 1 }
-    $sa = Get-Content $ServiceAccount -Raw | ConvertFrom-Json
-    if (-not $sa.client_email -or -not $sa.private_key) { Write-Paso 'El archivo no parece una service account (falta client_email/private_key).' Red; exit 1 }
-    if ($sa.project_id -and $cfg.firebase.projectId -and $sa.project_id -ne $cfg.firebase.projectId) {
-        Write-Paso ("Atención: la service account es del proyecto '{0}' pero config.json dice '{1}'." -f $sa.project_id, $cfg.firebase.projectId) Yellow
-    }
+    if (-not $cfg.firebase.email -or -not $cfg.firebase.apiKey) { Write-Paso 'Faltan firebase.email y firebase.apiKey en el config.' Red; exit 1 }
 
     Write-Host ''
     Write-Paso 'Resumen:' White
@@ -117,7 +143,7 @@ if (-not $SoloActualizar) {
             Write-Paso '  Atención: carpeta de red + tarea como SYSTEM: probablemente no tenga permiso. Recomendado: -Usuario EQUIPO\usuario.' Yellow
         }
     }
-    Write-Paso "  Firebase               : proyecto $($cfg.firebase.projectId) (cuenta $($sa.client_email))"
+    Write-Paso "  Firebase               : proyecto $($cfg.firebase.projectId), usuario robot $($cfg.firebase.email)"
     Write-Paso "  Jobs                   : $(($cfg.jobs | ForEach-Object { "$($_.name) -> $($_.collection)" }) -join ', ')"
     Write-Paso "  Frecuencia             : cada $IntervaloMinutos minutos, como $(if ($Usuario) { $Usuario } else { 'SYSTEM' })"
     if (-not (Confirm-Paso '¿Instalar?')) { Write-Paso 'Cancelado.' Yellow; exit 1 }
@@ -183,13 +209,9 @@ if ($Usuario) {
     foreach ($d in 'state', 'logs') { & icacls.exe (Join-Path $Destino $d) /grant "${Usuario}:(OI)(CI)M" | Out-Null }
 }
 
-Copy-Item $ServiceAccount (Join-Path $secrets 'service-account.json') -Force
-Write-Paso 'Service account guardada en secrets\ (solo SYSTEM y Administradores pueden leerla).' Green
-Write-Paso 'Ya podés borrar la copia original del JSON de la service account.' Yellow
+Save-Clave -Carpeta $secrets -Email $cfg.firebase.email
 
-# El config instalado apunta a la service account copiada
 $cfgInst = Join-Path $Destino 'config.json'
-$cfg.firebase | Add-Member -NotePropertyName serviceAccountPath -NotePropertyValue 'secrets/service-account.json' -Force
 [IO.File]::WriteAllText($cfgInst, ($cfg | ConvertTo-Json -Depth 10), (New-Object System.Text.UTF8Encoding $false))
 
 # ---------------------------------------------------------------------------

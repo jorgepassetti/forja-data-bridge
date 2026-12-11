@@ -1,5 +1,6 @@
 // Carga y validación de config.json.
-// La config NO contiene secretos: la service account es un archivo aparte con permisos restringidos.
+// La config NO contiene secretos: la contraseña del usuario robot llega por la variable de entorno
+// FORJA_FIREBASE_PASSWORD (la pone run-sync.ps1 desde un archivo cifrado con DPAPI).
 import { readFileSync } from 'node:fs';
 import { dirname, isAbsolute, resolve } from 'node:path';
 
@@ -36,7 +37,10 @@ export interface Config {
   firebase: {
     projectId: string;
     databaseId: string;
-    serviceAccountPath?: string;
+    /** Web API key del proyecto (pública). */
+    apiKey: string;
+    /** Email del usuario robot (Firebase Auth, claim role 'sync'). */
+    email: string;
     statusCollection: string;
   };
   stateDir: string;
@@ -117,7 +121,8 @@ export function parseConfig(raw: unknown, baseDir: string): Config {
     firebase: {
       projectId: req(fb.projectId, 'firebase.projectId'),
       databaseId: fb.databaseId ?? '(default)',
-      serviceAccountPath: fb.serviceAccountPath ? abs(fb.serviceAccountPath) : undefined,
+      apiKey: req(fb.apiKey, 'firebase.apiKey'),
+      email: req(fb.email, 'firebase.email'),
       statusCollection: fb.statusCollection ?? '_bridge',
     },
     stateDir: abs(c.stateDir ?? './state'),
