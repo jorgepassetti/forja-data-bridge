@@ -1,0 +1,19 @@
+# Reportes generados en el cliente (pueden tener nombres de servidores, IPs, estructura de la base)
+reports/*
+!reports/.gitkeep
+
+# Secretos y configuración real: NUNCA al repo
+sync/config.json
+*.dpapi
+*.bin
+secrets/
+service-account*.json
+*-firebase-adminsdk-*.json
+
+# Runtime y dependencias
+runtime/
+sync/node_modules/
+sync/state/
+sync/logs/
+*.log
+.DS_Store

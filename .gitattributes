@@ -1,0 +1,6 @@
+# Los scripts de Windows se guardan tal cual (CRLF, UTF-8 con BOM): sin conversión de git,
+# así funcionan igual al clonar o al bajar el ZIP desde GitHub.
+*.ps1 -text
+*.bat -text
+# El bundle es generado
+sync/dist/sync.cjs linguist-generated=true -diff
