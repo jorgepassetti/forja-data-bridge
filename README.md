@@ -7,6 +7,7 @@ Tiene 3 pasos, cada uno con un `.bat` para correr con doble clic:
 | Paso | Archivo | Qué hace | ¿Modifica algo? |
 |---|---|---|---|
 | 1 | `1-diagnostico.bat` | Releva el servidor: Windows, herramientas, PostgreSQL, ODBC/QlikView, red, proxy, firewall, servicios, reloj | **No.** Solo escribe el reporte en `reports\` |
+| 1b | `1b-diagnostico-qlikview.bat` | En la PC de QlikView: cómo se conecta (DSN, cadena de conexión, SQL de cada QVD), recargas programadas, si la base responde desde ahí y si se podrían sacar los datos desde esa PC | **No** |
 | 2 | `2-probar-postgres.bat` | Prueba DNS → puerto → protocolo → login → consultas de lectura. Opcional: exporta la **estructura** de la base (sin datos) | **No.** Sesión `READ ONLY` |
 | 3 | `3-instalar-sync.bat` | Instala el sincronizador como tarea programada cada 5 minutos | Sí: crea `C:\ForjaDataBridge` y una tarea programada. Pide confirmación. Requiere administrador |
 
@@ -59,6 +60,22 @@ Tarda menos de 1 minuto. Genera en `reports\`:
 
 Cómo se distinguen las fallas de red: **DNS falla** → no resuelve nombres externos; **DNS OK + TCP falla + sin proxy** → firewall de salida; **HTTPS falla con certificado no confiable** o **emisor que no es Google** → un firewall/proxy inspecciona HTTPS.
 
+## Paso 1b — PC con QlikView
+
+En la PC donde está QlikView, doble clic en `1b-diagnostico-qlikview.bat`. Busca documentos `.qvw`, datos `.qvd` y scripts `.qvs` en `C:\Users`, `ProgramData\QlikTech`, los discos y las unidades de red (máximo 2 minutos), y:
+
+- De cada `.qvd` lee **solo la cabecera** (no los datos): tabla, campos, registros, fecha y el *lineage*, que es la conexión y el `SQL SELECT` con que QlikView lo generó. Así se ve de qué base y de qué tablas salen los datos sin abrir QlikView.
+- Lista los DSN ODBC, las tareas programadas que recargan QlikView (`qv.exe /r`) y prueba si la base de datos responde desde esa PC.
+- Responde **"¿se pueden obtener los datos desde esta PC?"**: opción A, leer PostgreSQL directo como hace QlikView; opción B, leer los `.qvd` que QlikView ya actualiza.
+- Las contraseñas de las conexiones (`PWD=`, `XPassword is ...`) se ocultan antes de guardar.
+
+```powershell
+.\diagnostic\diagnostico-qlikview.ps1 -Carpetas 'D:\Tableros','\\servidor\qlik'   # sumar carpetas
+.\diagnostic\diagnostico-qlikview.ps1 -Carpetas 'D:\Tableros' -SoloCarpetas      # buscar solo ahí
+```
+
+Si encuentra un DSN de PostgreSQL, el siguiente paso es probar el login con ese mismo DSN: `test-postgres.ps1 -Dsn "<nombre>" -Usuario <usuario> -Explorar`.
+
 ## Paso 2 — Prueba de PostgreSQL
 
 Necesitás servidor, puerto, base y usuario (idealmente el usuario de solo lectura, ver [docs/visita-cliente.md](docs/visita-cliente.md)). Doble clic en `2-probar-postgres.bat` y responder las preguntas, o:
@@ -97,7 +114,7 @@ Logs en `C:\ForjaDataBridge\logs\` (14 días). El estado de la última corrida q
 ## Qué compartir y qué no
 
 **Compartir** (no tienen secretos):
-- `reports\diagnostico-*.json`
+- `reports\diagnostico-*.json` y `reports\diagnostico-qlikview-*.json`
 - `reports\test-postgres-*.json` y `reports\esquema-*.json`
 - capturas de la consola si algo falla
 
@@ -135,8 +152,8 @@ npm run build               # regenera sync/dist/sync.cjs (se versiona: el servi
 
 ```text
 forja-data-bridge/
-├── 1-diagnostico.bat  2-probar-postgres.bat  3-instalar-sync.bat
-├── diagnostic/   diagnostico.ps1, test-postgres.ps1
+├── 1-diagnostico.bat  1b-diagnostico-qlikview.bat  2-probar-postgres.bat  3-instalar-sync.bat
+├── diagnostic/   diagnostico.ps1, diagnostico-qlikview.ps1, test-postgres.ps1
 ├── installer/    install-node.ps1, install-sync.ps1, run-sync.ps1
 ├── sync/         agente Node + TypeScript (src/, test/, dist/sync.cjs, config.example.json)
 ├── tests/        run-tests.ps1

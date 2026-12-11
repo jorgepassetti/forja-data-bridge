@@ -8,7 +8,7 @@
 ## En el servidor
 
 1. [ ] Correr `1-diagnostico.bat` (si se puede, como administrador). Copiar `reports\` al pendrive.
-2. [ ] Si hay un QlikView en otra PC, correr el diagnóstico **también ahí**: sus DSN ODBC dicen dónde está la base.
+2. [ ] En la PC con QlikView, correr `1b-diagnostico-qlikview.bat`: muestra cómo se conecta QlikView, qué tablas usa y si los datos se pueden sacar desde ahí. Si encuentra un DSN de PostgreSQL, probar el login con `test-postgres.ps1 -Dsn "<nombre>"`.
 3. [ ] Con el usuario de lectura (ver abajo), correr `2-probar-postgres.bat` respondiendo "s" a exportar estructura.
 
 ## Preguntas para el cliente / sistemas
@@ -57,6 +57,7 @@ y recargar la configuración (`SELECT pg_reload_conf();`). Si el agente corre en
 ## Qué traer de vuelta
 
 - `reports\diagnostico-*.json` (de cada equipo donde se corrió)
+- `reports\diagnostico-qlikview-*.json`
 - `reports\test-postgres-*.json`
 - `reports\esquema-*.json`
 - Respuestas a las preguntas de arriba

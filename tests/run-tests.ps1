@@ -9,6 +9,7 @@
     4. Que un fallo en una comprobación no corte el resto (Get-Seguro).
     5. Que ningún secreto de variables de entorno aparezca en los reportes.
     6. Que test-postgres.ps1 termine bien contra un puerto cerrado.
+    7. Que el diagnóstico QlikView lea QVD/scripts y oculte las contraseñas del lineage.
 
   Uso:  powershell -ExecutionPolicy Bypass -File tests\run-tests.ps1
 #>
@@ -108,6 +109,53 @@ $r = Invoke-Script (Join-Path $raiz 'diagnostic\test-postgres.ps1') @('-Servidor
 Assert ($r.codigo -eq 1) 'devuelve código 1 (ERROR) sin colgarse' $r.salida
 $json = Get-UltimoJson $salida3 'test-postgres-*.json'
 Assert ([bool]$json -and ([IO.File]::ReadAllText($json.FullName) | ConvertFrom-Json).estadoGeneral -eq 'ERROR') 'guarda el resultado con estado ERROR'
+
+Write-Host "`n== 6. Diagnóstico QlikView con un QVD y un script de prueba ==" -ForegroundColor Cyan
+$docs = Join-Path $tmp 'qlik'
+New-Item -ItemType Directory $docs | Out-Null
+$claveQv = 'ClaveQlik' + (Get-Random)
+$cabecera = @"
+<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>
+<QvdTableHeader>
+  <QvBuildNo>50689</QvBuildNo>
+  <CreatorDoc>C:\Tableros\Ventas.qvw</CreatorDoc>
+  <CreateUtcTime>2026-12-10 06:00:00</CreateUtcTime>
+  <TableName>Ventas</TableName>
+  <Fields>
+    <QvdFieldHeader><FieldName>id</FieldName></QvdFieldHeader>
+    <QvdFieldHeader><FieldName>total</FieldName></QvdFieldHeader>
+  </Fields>
+  <NoOfRecords>1234</NoOfRecords>
+  <Lineage>
+    <LineageInfo>
+      <Discriminator>ODBC CONNECT32 TO [PG_ERP;SERVER=10.0.0.5;PORT=5432;DATABASE=erp;PWD=$claveQv] (XUserId is abcDEF, XPassword is $claveQv)</Discriminator>
+      <Statement>SQL SELECT id, total FROM public.ventas</Statement>
+    </LineageInfo>
+  </Lineage>
+</QvdTableHeader>
+"@
+$bytes = [Text.Encoding]::UTF8.GetBytes($cabecera) + [byte[]](0, 1, 2, 3, 255, 254)
+[IO.File]::WriteAllBytes((Join-Path $docs 'Ventas.qvd'), $bytes)
+[IO.File]::WriteAllText((Join-Path $docs 'carga.qvs'), "ODBC CONNECT TO [PG_ERP] (XUserId is a, XPassword is $claveQv);`r`nVentas: SQL SELECT * FROM public.ventas;`r`nSTORE Ventas INTO [Ventas.qvd] (qvd);")
+$salida4 = Join-Path $tmp 'r4'
+$r = Invoke-Script (Join-Path $raiz 'diagnostic\diagnostico-qlikview.ps1') @('-Carpetas', "`"$docs`"", '-SoloCarpetas', '-SinRed', '-TimeoutMs', '1500', '-Salida', "`"$salida4`"")
+Assert ($r.codigo -eq 0) 'el diagnóstico QlikView termina con código 0' $r.salida
+$json = Get-UltimoJson $salida4 'diagnostico-qlikview-*.json'
+Assert ([bool]$json) 'genera el JSON'
+if ($json) {
+    $texto = [IO.File]::ReadAllText($json.FullName)
+    $obj = $null
+    try { $obj = $texto | ConvertFrom-Json } catch { }
+    Assert ([bool]$obj) 'el JSON es válido'
+    $q = @($obj.analisis.qvd)[0]
+    Assert ($q.tabla -eq 'Ventas' -and $q.registros -eq 1234) 'lee la cabecera del QVD'
+    Assert (@($obj.analisis.origenes | Where-Object { $_.conexion.servidor -eq '10.0.0.5' -and $_.conexion.base -eq 'erp' }).Count -eq 1) 'detecta servidor y base de origen'
+    Assert (@($obj.analisis.scripts)[0].tablasSql -contains 'public.ventas') 'lee las tablas del script .qvs'
+    Assert ($texto -notmatch [regex]::Escape($claveQv)) 'la contraseña del lineage no aparece en el JSON'
+    $txt = Get-UltimoJson $salida4 'resumen-qlikview-*.txt'
+    Assert ($txt -and (Get-Content $txt.FullName -Raw) -notmatch [regex]::Escape($claveQv)) 'ni en el resumen'
+    Assert ($r.salida -notmatch [regex]::Escape($claveQv)) 'ni en la consola'
+}
 
 Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
 Write-Host ''
