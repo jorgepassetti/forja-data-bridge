@@ -3,13 +3,11 @@
   Forja Data Bridge - Lanza el sincronizador (lo ejecuta el Programador de tareas).
 
 .DESCRIPTION
-  Vive en <instalación>\app\. Descifra la contraseña de PostgreSQL (DPAPI de la
-  máquina, archivo secrets\pg-password.bin), la pasa a Node SOLO como variable de
-  entorno del proceso y ejecuta app\sync.cjs con el node portable de runtime\node.
+  Vive en <instalación>\app\. Ejecuta app\sync.cjs con el node portable de runtime\node.
 
 .EXAMPLE
   .\run-sync.ps1                 # sincroniza (lo que hace la tarea programada)
-  .\run-sync.ps1 -Comando test   # prueba Postgres + Firebase sin sincronizar
+  .\run-sync.ps1 -Comando test   # prueba los .qvd + Firebase sin sincronizar
   .\run-sync.ps1 -Comando dry-run
 #>
 [CmdletBinding()]
@@ -22,7 +20,6 @@ param(
 $ErrorActionPreference = 'Stop'
 $raiz = Split-Path $PSScriptRoot -Parent
 $logWrapper = Join-Path $raiz 'logs\wrapper.log'
-$entropia = [Text.Encoding]::UTF8.GetBytes('ForjaDataBridge/pg')
 
 function Write-Log {
     param([string]$t)
@@ -38,15 +35,6 @@ try {
     $bundle = Join-Path $PSScriptRoot 'sync.cjs'
     $config = Join-Path $raiz 'config.json'
     foreach ($f in $node, $bundle, $config) { if (-not (Test-Path $f)) { throw "Falta $f" } }
-
-    # Contraseña de PostgreSQL (si el servidor usa trust/SSPI puede no existir)
-    $bin = Join-Path $raiz 'secrets\pg-password.bin'
-    if (Test-Path $bin) {
-        Add-Type -AssemblyName System.Security
-        $plano = [Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($bin), $entropia, 'LocalMachine')
-        $env:PGPASSWORD = [Text.Encoding]::UTF8.GetString($plano)
-        [Array]::Clear($plano, 0, $plano.Length)
-    }
 
     # Proxy opcional definido en config.json ("proxy": "http://servidor:puerto")
     $cfg = Get-Content $config -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -66,7 +54,5 @@ try {
     Write-Log ("ERROR wrapper: " + $_.Exception.Message)
     Write-Host ("ERROR: " + $_.Exception.Message) -ForegroundColor Red
     $codigo = 1
-} finally {
-    Remove-Item Env:\PGPASSWORD -ErrorAction SilentlyContinue
 }
 exit $codigo

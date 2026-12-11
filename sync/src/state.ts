@@ -3,7 +3,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, r
 import { join } from 'node:path';
 
 export interface JobState {
-  /** Último cursor confirmado (texto tal cual lo devuelve PostgreSQL) + id para desempatar. */
+  /** Firma de los .qvd en la última corrida (value) + "pendiente" en id si quedó trabajo. */
   cursor: { value: string; id: string } | null;
   /** id de documento -> hash corto del contenido sincronizado. Evita reescribir filas sin cambios. */
   hashes: Record<string, string>;

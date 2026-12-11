@@ -2,20 +2,16 @@
   "name": "forja-data-bridge-sync",
   "version": "0.1.0",
   "private": true,
-  "description": "Agente que sincroniza consultas de PostgreSQL hacia Firestore (se ejecuta con Windows Task Scheduler)",
+  "description": "Agente que sincroniza los archivos .qvd de QlikView hacia Firestore (se ejecuta con Windows Task Scheduler)",
   "type": "module",
   "scripts": {
-    "build": "esbuild src/cli.ts --bundle --platform=node --target=node20 --format=cjs --external:pg-native --external:pg-cloudflare --outfile=dist/sync.cjs --legal-comments=none",
+    "build": "esbuild src/cli.ts --bundle --platform=node --target=node20 --format=cjs --outfile=dist/sync.cjs --legal-comments=none",
     "typecheck": "tsc --noEmit",
     "test": "vitest run test/unit",
     "test:integration": "firebase emulators:exec --only firestore --project demo-forja \"vitest run test/integration\""
   },
-  "dependencies": {
-    "pg": "^8.13.1"
-  },
   "devDependencies": {
     "@types/node": "^22.10.0",
-    "@types/pg": "^8.11.10",
     "esbuild": "^0.24.0",
     "typescript": "^5.7.2",
     "vitest": "^2.1.8"

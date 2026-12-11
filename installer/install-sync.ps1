@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-  Forja Data Bridge - Instala el sincronizador (PostgreSQL o archivos .qvd) -> Firestore como tarea programada.
+  Forja Data Bridge - Instala el sincronizador QVD -> Firestore como tarea programada.
 
 .DESCRIPTION
   Requiere administrador (crea una carpeta en C:\ y una tarea que corre como SYSTEM).
@@ -9,20 +9,15 @@
     2. Copia el sincronizador (sync\dist\sync.cjs), el lanzador, config.json y los
        archivos de transformación que el config use (ej. transform.cjs)
     3. Instala Node portable (install-node.ps1) si hace falta
-    4. Guarda los secretos:
-         - service account de Firebase -> secrets\service-account.json
-         - contraseña de PostgreSQL     -> secrets\pg-password.bin (cifrada con DPAPI de la máquina;
-                                          solo si el config tiene sección "postgres")
-       y restringe la carpeta secrets a SYSTEM y Administradores.
-    5. Ejecuta "test" (origen de datos + Firestore) antes de programar nada
+    4. Guarda la service account de Firebase en secrets\service-account.json
+       y restringe la carpeta secrets a SYSTEM y Administradores (+ el usuario de la tarea).
+    5. Ejecuta "test" (archivos .qvd + Firestore) antes de programar nada
     6. Registra la tarea \Forja\ForjaDataBridge-Sync cada N minutos
 
-  No abre puertos, no toca el firewall ni PostgreSQL.
+  No abre puertos ni toca el firewall. Los .qvd solo se leen.
 
 .EXAMPLE
-  .\install-sync.ps1 -ServiceAccount D:\clave-firebase.json
-.EXAMPLE
-  .\install-sync.ps1 -Config ..\sync\clients\hd\config.json -Usuario EQUIPO\usuario   # leyendo .qvd de una carpeta de red
+  .\install-sync.ps1 -ServiceAccount D:\clave-firebase.json -Usuario EQUIPO\usuario
 .EXAMPLE
   .\install-sync.ps1 -SoloActualizar        # reemplaza solo el programa (después de bajar una versión nueva)
 .EXAMPLE
@@ -31,7 +26,7 @@
 [CmdletBinding()]
 param(
     [string]$Destino = 'C:\ForjaDataBridge',
-    # config.json ya editado (por defecto sync\config.json del kit)
+    # config.json ya editado (por defecto sync\clients\hd\config.json del kit)
     [string]$Config,
     # JSON de la service account de Firebase
     [string]$ServiceAccount,
@@ -47,7 +42,6 @@ $ErrorActionPreference = 'Stop'
 $kit = Split-Path $PSScriptRoot -Parent
 $tarea = 'ForjaDataBridge-Sync'
 $rutaTarea = '\Forja\'
-$entropia = [Text.Encoding]::UTF8.GetBytes('ForjaDataBridge/pg')
 
 function Write-Paso { param([string]$t, [string]$c = 'Gray') Write-Host "  $t" -ForegroundColor $c }
 function Confirm-Paso {
@@ -61,7 +55,7 @@ Write-Host 'Forja Data Bridge - Instalación del sincronizador' -ForegroundColor
 
 $esAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $esAdmin) {
-    Write-Paso 'Este paso necesita administrador: clic derecho en 3-instalar-sync.bat -> "Ejecutar como administrador".' Red
+    Write-Paso 'Este paso necesita administrador: clic derecho en instalar-sync.bat -> "Ejecutar como administrador".' Red
     exit 1
 }
 
@@ -88,10 +82,9 @@ $bundle = Join-Path $kit 'sync\dist\sync.cjs'
 if (-not (Test-Path $bundle)) { Write-Paso "Falta $bundle (el kit está incompleto)." Red; exit 1 }
 
 if (-not $SoloActualizar) {
-    if (-not $Config) { $Config = Join-Path $kit 'sync\config.json' }
+    if (-not $Config) { $Config = Join-Path $kit 'sync\clients\hd\config.json' }
     if (-not (Test-Path $Config)) {
         Write-Paso "No existe $Config." Red
-        Write-Paso 'Copiar sync\config.example.json como sync\config.json y completarlo con las consultas acordadas.'
         exit 1
     }
     try { $cfg = Get-Content $Config -Raw -Encoding UTF8 | ConvertFrom-Json } catch { Write-Paso "config.json no es JSON válido: $($_.Exception.Message)" Red; exit 1 }
@@ -107,9 +100,7 @@ if (-not $SoloActualizar) {
     Write-Host ''
     Write-Paso 'Resumen:' White
     Write-Paso "  Carpeta de instalación : $Destino"
-    if ($cfg.postgres) {
-        Write-Paso "  PostgreSQL             : $($cfg.postgres.user)@$($cfg.postgres.host):$($cfg.postgres.port)/$($cfg.postgres.database)"
-    }
+    if ($cfg.qvdFolder -match 'COMPLETAR') { Write-Paso 'Falta completar "qvdFolder" en el config (carpeta de los .qvd).' Red; exit 1 }
     if ($cfg.qvdFolder) {
         Write-Paso "  Carpeta de QVD         : $($cfg.qvdFolder)"
         if (-not (Test-Path -LiteralPath $cfg.qvdFolder)) { Write-Paso '  Atención: esa carpeta no existe o no es accesible desde esta sesión.' Yellow }
@@ -196,22 +187,6 @@ Copy-Item $ServiceAccount (Join-Path $secrets 'service-account.json') -Force
 Write-Paso 'Service account guardada en secrets\ (solo SYSTEM y Administradores pueden leerla).' Green
 Write-Paso 'Ya podés borrar la copia original del JSON de la service account.' Yellow
 
-$pgClave = $null
-if ($cfg.postgres) {
-    $pgClave = Read-Host -AsSecureString "  Contraseña de PostgreSQL para '$($cfg.postgres.user)' (Enter si no usa contraseña)"
-}
-if ($pgClave -and $pgClave.Length -gt 0) {
-    Add-Type -AssemblyName System.Security
-    $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($pgClave)
-    try {
-        $bytes = [Text.Encoding]::UTF8.GetBytes([Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr))
-        $cifrado = [Security.Cryptography.ProtectedData]::Protect($bytes, $entropia, 'LocalMachine')
-        [IO.File]::WriteAllBytes((Join-Path $secrets 'pg-password.bin'), $cifrado)
-        [Array]::Clear($bytes, 0, $bytes.Length)
-    } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
-    Write-Paso 'Contraseña cifrada con DPAPI (solo se puede descifrar en este equipo).' Green
-}
-
 # El config instalado apunta a la service account copiada
 $cfgInst = Join-Path $Destino 'config.json'
 $cfg.firebase | Add-Member -NotePropertyName serviceAccountPath -NotePropertyValue 'secrets/service-account.json' -Force
@@ -221,7 +196,7 @@ $cfg.firebase | Add-Member -NotePropertyName serviceAccountPath -NotePropertyVal
 # 5. Prueba
 # ---------------------------------------------------------------------------
 Write-Host ''
-Write-Paso 'Probando origen de datos, transformaciones y Firestore...' White
+Write-Paso 'Probando archivos .qvd, transformaciones y Firestore...' White
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Destino 'app\run-sync.ps1') -Comando test
 if ($LASTEXITCODE -ne 0) {
     Write-Paso 'La prueba falló. Corregir y volver a ejecutar, o probar a mano con:' Red
@@ -242,7 +217,7 @@ if (-not $disparador.Repetition.Duration -and [Environment]::OSVersion.Version -
 }
 $ajustes = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 30) `
     -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-$descripcion = 'Forja Data Bridge: sincroniza datos (PostgreSQL / QVD) hacia Firestore. Logs en ' + (Join-Path $Destino 'logs')
+$descripcion = 'Forja Data Bridge: sincroniza los .qvd de QlikView hacia Firestore. Logs en ' + (Join-Path $Destino 'logs')
 
 if ($Usuario) {
     $cred = Get-Credential -UserName $Usuario -Message 'Contraseña de Windows del usuario que ejecutará la tarea'

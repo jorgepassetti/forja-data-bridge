@@ -6,42 +6,35 @@ import { describe, expect, it } from 'vitest';
 import { ConfigError, parseConfig } from '../../src/config.js';
 import { buildJwt, toDocId, toValue } from '../../src/firestore.js';
 import { redact } from '../../src/log.js';
-import { incrementalPage, snapshotPage } from '../../src/postgres.js';
 import { HttpError, withRetry } from '../../src/retry.js';
 import { acquireLock, loadState, saveState } from '../../src/state.js';
 import { rowHash } from '../../src/sync.js';
 
-const base = {
-  postgres: { host: 'h', database: 'd', user: 'u' },
-  firebase: { projectId: 'p' },
-  jobs: [{ name: 'ventas', collection: 'ventas', query: 'SELECT * FROM v;', idColumn: 'id', cursorColumn: 'upd' }],
-};
+const job = { name: 'ventas', collection: 'erp_ventas', files: ['Ventas.qvd'], idFields: ['Nro'], transform: 'transform.cjs#ventas' };
+const base = { qvdFolder: '\\\\SRV\\QVD', firebase: { projectId: 'p' }, jobs: [job] };
 
 describe('config', () => {
-  it('aplica valores por defecto e infiere el modo', () => {
+  it('aplica valores por defecto y resuelve el transform contra la carpeta del config', () => {
     const c = parseConfig(base, '/base');
-    expect(c.jobs[0].mode).toBe('incremental');
-    expect(c.jobs[0].query).toBe('SELECT * FROM v');
     expect(c.jobs[0].batchSize).toBe(500);
+    expect(c.jobs[0].maxWritesPerRun).toBe(50000);
+    expect(c.jobs[0].dependsOn).toEqual([]);
+    expect(c.jobs[0].transform).toBe('/base/transform.cjs#ventas');
     expect(c.stateDir).toBe('/base/state');
-    expect(c.postgres!.port).toBe(5432);
+    expect(c.firebase.statusCollection).toBe('_bridge');
   });
 
-  it('rechaza consultas que no son SELECT o tienen varias sentencias', () => {
-    const bad = (query: string) => parseConfig({ ...base, jobs: [{ ...base.jobs[0], query }] }, '/');
-    expect(() => bad('DELETE FROM v')).toThrow(ConfigError);
-    expect(() => bad('SELECT 1; DROP TABLE v')).toThrow(ConfigError);
+  it('exige files, idFields y qvdFolder para rutas relativas', () => {
+    expect(() => parseConfig({ ...base, jobs: [{ ...job, files: [] }] }, '/')).toThrow(/files/);
+    expect(() => parseConfig({ ...base, jobs: [{ ...job, idFields: undefined }] }, '/')).toThrow(/idFields/);
+    expect(() => parseConfig({ ...base, qvdFolder: undefined }, '/')).toThrow(/qvdFolder/);
+    expect(parseConfig({ ...base, qvdFolder: undefined, jobs: [{ ...job, files: ['C:\\QVD\\V.qvd'] }] }, '/').jobs).toHaveLength(1);
   });
 
-  it('rechaza rutas de colección inválidas y batch > 500', () => {
-    expect(() => parseConfig({ ...base, jobs: [{ ...base.jobs[0], collection: 'a/b' }] }, '/')).toThrow(ConfigError);
-    expect(() => parseConfig({ ...base, jobs: [{ ...base.jobs[0], batchSize: 501 }] }, '/')).toThrow(ConfigError);
-  });
-
-  it('incremental sin cursorColumn es un error', () => {
-    expect(() => parseConfig({ ...base, jobs: [{ ...base.jobs[0], mode: 'incremental', cursorColumn: undefined }] }, '/')).toThrow(
-      /cursorColumn/,
-    );
+  it('rechaza rutas de colección inválidas, batch > 500 y transform mal escrito', () => {
+    expect(() => parseConfig({ ...base, jobs: [{ ...job, collection: 'a/b' }] }, '/')).toThrow(ConfigError);
+    expect(() => parseConfig({ ...base, jobs: [{ ...job, batchSize: 501 }] }, '/')).toThrow(ConfigError);
+    expect(() => parseConfig({ ...base, jobs: [{ ...job, transform: 'transform.cjs' }] }, '/')).toThrow(/transform/);
   });
 });
 
@@ -72,33 +65,6 @@ describe('conversión a Firestore', () => {
     const [h, p, s] = jwt.split('.');
     expect(JSON.parse(Buffer.from(p, 'base64url').toString())).toMatchObject({ iss: 'x@y.iam', iat: 1000, exp: 4600 });
     expect(createVerify('RSA-SHA256').update(`${h}.${p}`).verify(publicKey, Buffer.from(s, 'base64url'))).toBe(true);
-  });
-});
-
-describe('consultas paginadas', () => {
-  const job = parseConfig(base, '/').jobs[0];
-
-  it('primera página incremental sin cursor', () => {
-    const q = incrementalPage(job, null, 10);
-    expect(q.text).toContain('FROM (SELECT * FROM v) q');
-    expect(q.text).toContain('ORDER BY q."upd", q."id" LIMIT $1');
-    expect(q.values).toEqual([10]);
-  });
-
-  it('keyset (cursor, id) para no perder empates', () => {
-    const q = incrementalPage(job, { value: '2026-01-01 10:00:00', id: '7' }, 10);
-    expect(q.text).toContain('q."upd" >= $1 AND (q."upd" > $1 OR q."id" > $2)');
-    expect(q.values).toEqual(['2026-01-01 10:00:00', '7', 10]);
-  });
-
-  it('usa initialCursor en la primera corrida', () => {
-    const q = incrementalPage({ ...job, initialCursor: '2026-01-01' }, null, 5);
-    expect(q.values).toEqual(['2026-01-01', 5]);
-  });
-
-  it('escapa identificadores', () => {
-    const q = snapshotPage({ ...job, idColumn: 'raro"col' }, '3', 5);
-    expect(q.text).toContain('q."raro""col" > $1');
   });
 });
 

@@ -44,7 +44,7 @@ export function toFields(obj: Record<string, unknown>): FsFields {
   return out;
 }
 
-/** Convierte un valor de PostgreSQL (texto) en un ID de documento válido. */
+/** Convierte un texto en un ID de documento válido. */
 export function toDocId(raw: string): string | null {
   const s = String(raw ?? '').trim();
   if (!s) return null;
