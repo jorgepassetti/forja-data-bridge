@@ -2,7 +2,7 @@
 
 Sincroniza hacia **Firestore** los datos de ventas que QlikView ya tiene en archivos `.qvd`: encabezados y detalle de ventas, clientes, artículos, listas de precios, zonas y vendedores. Lee los mismos archivos que usa QlikView y aplica las mismas reglas de su script de carga. No toca QlikView ni el ERP.
 
-Corre en una PC con Windows como tarea programada cada 5 minutos. Si QlikView no recargó los `.qvd`, la corrida no lee ni escribe nada.
+Corre en una PC con Windows como tarea programada cada 30 minutos (cambiable con `-IntervaloMinutos`). Si QlikView no recargó los `.qvd`, la corrida no lee ni escribe nada.
 
 ## Instalación
 

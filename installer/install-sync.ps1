@@ -35,7 +35,7 @@ param(
     # config.json ya editado (por defecto sync\clients\hd\config.json del kit)
     [string]$Config,
     [ValidateRange(1, 1440)]
-    [int]$IntervaloMinutos = 5,
+    [int]$IntervaloMinutos = 30,
     # Usuario de Windows para la tarea. Si la carpeta está en la red y no se indica, se propone
     # el usuario con la sesión abierta en la PC. Si la carpeta es local, por defecto SYSTEM.
     [string]$Usuario,

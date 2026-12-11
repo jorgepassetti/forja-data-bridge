@@ -5,7 +5,7 @@
 ┌──────────────────────────────────────────┐         ┌──────────────────────┐
 │ \\SERVIDOR\...\*.qvd  (QlikView los      │         │                      │
 │     ▲                  recarga; se leen) │  HTTPS  │ identitytoolkit login│
-│     │  Task Scheduler cada 5 min         │ saliente│ firestore.googleapis │
+│     │  Task Scheduler cada 30 min        │ saliente│ firestore.googleapis │
 │ run-sync.ps1 ──► node.exe sync.cjs ──────┼────────►│   colecciones erp_*  │
 │                                          │   443   │   _bridge/<agentId>  │
 └──────────────────────────────────────────┘         └──────────────────────┘
