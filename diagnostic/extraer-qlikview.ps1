@@ -51,7 +51,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Off
-$script:Version = '0.1.0'
+$script:Version = '0.2.0'
 $script:Inicio = Get-Date
 $script:Hallazgos = New-Object System.Collections.ArrayList
 $script:ErroresInternos = New-Object System.Collections.ArrayList
@@ -177,18 +177,52 @@ function Get-ProveedoresOleDb {
 # 2. Documentos y extracción del script por COM
 # ============================================================================
 
+# Recorre carpetas con .NET, carpeta por carpeta: una carpeta sin permiso se saltea sin cortar nada.
+function Find-ArchivosSeguro {
+    param([string[]]$Raices, [string]$Patron, [int]$Profundidad = 4, [int]$Segundos = 60)
+    $encontrados = New-Object System.Collections.ArrayList
+    $reloj = [Diagnostics.Stopwatch]::StartNew()
+    $visitados = @{}
+    foreach ($r in $Raices) {
+        $pila = New-Object System.Collections.Stack
+        $pila.Push(@{ dir = $r; nivel = 0 })
+        while ($pila.Count -and $reloj.Elapsed.TotalSeconds -lt $Segundos) {
+            $a = $pila.Pop()
+            if ($visitados[$a.dir]) { continue }
+            $visitados[$a.dir] = $true
+            try {
+                $di = New-Object IO.DirectoryInfo $a.dir
+                foreach ($f in $di.GetFiles()) { if ($f.Name -match $Patron) { [void]$encontrados.Add($f) } }
+                if ($a.nivel -lt $Profundidad) {
+                    foreach ($sd in $di.GetDirectories()) {
+                        if (($sd.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $sd.Name -match '^(\$Recycle\.Bin|System Volume Information|Windows|AppData|\.git|node_modules)$') { continue }
+                        $pila.Push(@{ dir = $sd.FullName; nivel = $a.nivel + 1 })
+                    }
+                }
+            } catch { }
+        }
+    }
+    return @($encontrados)
+}
+
 function Find-Documentos {
     if ($Documentos.Count) { return @($Documentos | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { (Get-Item -LiteralPath $_).FullName }) }
+    # 1) Los .qvw que ya encontró diagnostico-qlikview.ps1 (si se corrió antes en esta PC)
+    $previos = @()
+    $carpetaReportes = Join-Path (Split-Path $PSScriptRoot -Parent) 'reports'
+    $ultimo = Get-ChildItem $carpetaReportes -Filter 'diagnostico-qlikview-*.json' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($ultimo) {
+        $previos = @(Get-Seguro { ([IO.File]::ReadAllText($ultimo.FullName) | ConvertFrom-Json).busqueda.archivos | Where-Object { $_.tipo -eq 'documento' } | ForEach-Object { $_.ruta } } -PorDefecto @() -Que 'reporte previo')
+        if ($previos.Count) { Write-Estado 'INFO' ("Usando los {0} .qvw del reporte {1}" -f $previos.Count, $ultimo.Name) }
+    }
+    # 2) Búsqueda propia en unidades de red y Documentos/Escritorio
     $raices = New-Object System.Collections.ArrayList
     foreach ($d in @(Get-Seguro { Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=4' } -PorDefecto @() -Que 'unidades de red')) { [void]$raices.Add($d.DeviceID + '\') }
-    foreach ($u in @(Get-ChildItem (Join-Path $env:SystemDrive 'Users') -Directory -ErrorAction SilentlyContinue)) {
-        foreach ($s in 'Documents', 'Desktop', 'Documentos', 'Escritorio') { $p = Join-Path $u.FullName $s; if (Test-Path $p) { [void]$raices.Add($p) } }
-    }
-    $encontrados = New-Object System.Collections.ArrayList
-    foreach ($r in $raices) {
-        Get-ChildItem -LiteralPath $r -Recurse -Depth 4 -Filter *.qvw -ErrorAction SilentlyContinue | ForEach-Object { [void]$encontrados.Add($_) }
-    }
-    return @($encontrados | Sort-Object LastWriteTime -Descending | Select-Object -First $MaxDocumentos | ForEach-Object { $_.FullName })
+    $perfil = [Environment]::GetFolderPath('UserProfile')
+    foreach ($sub in 'Documents', 'Desktop', 'Documentos', 'Escritorio') { $p = Join-Path $perfil $sub; if (Test-Path -LiteralPath $p) { [void]$raices.Add($p) } }
+    $hallados = @(Find-ArchivosSeguro $raices '\.qvw$' 4 60 | ForEach-Object { $_.FullName })
+    $todos = @($previos + $hallados | Where-Object { $_ } | Sort-Object -Unique | Where-Object { Get-Seguro { Test-Path -LiteralPath $_ } -PorDefecto $false -Que "existe $_" })
+    return @($todos | Sort-Object { (Get-Item -LiteralPath $_).LastWriteTime } -Descending | Select-Object -First $MaxDocumentos)
 }
 
 # Lo que corre dentro del trabajo de 32 bits: abre la copia, lee el script y la cierra sin guardar.
@@ -381,7 +415,7 @@ function Get-InventarioDatos {
             try {
                 $di = New-Object IO.DirectoryInfo $a.dir
                 foreach ($f in $di.GetFiles()) {
-                    if ($f.Name -notmatch $script:ExtDatos) { continue }
+                    if ($f.Name -notmatch $script:ExtDatos -or $f.Name -match '^(Thumbs\.db|ehthumbs\.db|desktop\.ini)$') { continue }
                     if (-not $carpetas[$di.FullName]) { $carpetas[$di.FullName] = [ordered]@{ carpeta = $di.FullName; archivos = 0; mb = 0; extensiones = @{}; ultimaModificacion = [datetime]::MinValue; ejemplo = $null } }
                     $c = $carpetas[$di.FullName]
                     $c.archivos++
@@ -415,11 +449,69 @@ function Get-InventarioDatos {
 }
 
 # ============================================================================
+# 4b. Pistas del sistema de gestión: dónde está su base de datos
+# ============================================================================
+
+# Busca archivos .udl (conexiones OLE DB) y .ini/.config/.xml chicos con cadenas de conexión,
+# en las unidades de red y en carpetas de programas no estándar del disco local.
+function Find-PistasConexion {
+    $raices = New-Object System.Collections.ArrayList
+    foreach ($d in @(Get-Seguro { Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=4' } -PorDefecto @() -Que 'unidades de red')) { [void]$raices.Add($d.DeviceID + '\') }
+    foreach ($c in @(Get-ChildItem ($env:SystemDrive + '\') -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch '^(Windows|Users|Program Files|Program Files \(x86\)|ProgramData|PerfLogs|Recovery|\$.*|System Volume Information|Intel|AMD|NVIDIA|Drivers)$' })) { [void]$raices.Add($c.FullName) }
+    foreach ($c in @("${env:ProgramFiles(x86)}", "$env:ProgramFiles")) {
+        if ($c) { foreach ($sub in @(Get-ChildItem $c -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch '^(Microsoft|Windows|Common Files|Internet Explorer|Google|Mozilla|Adobe|Reference Assemblies|MSBuild|dotnet|WindowsPowerShell|Uninstall Information|QlikView)' })) { [void]$raices.Add($sub.FullName) } }
+    }
+    $archivos = Find-ArchivosSeguro $raices '\.(udl|ini|config|cfg|conf|xml|dsn|properties)$' 4 60
+    $patron = '(?i)(Provider\s*=|Data Source\s*=|Initial Catalog\s*=|Server\s*=|Servidor\s*=|Database\s*=|DSN\s*=|jdbc:|Host\s*=|BaseDatos|NombreServidor|ConnectionString)'
+    $pistas = New-Object System.Collections.ArrayList
+    foreach ($f in $archivos) {
+        if ($f.Length -gt 200KB -or $f.Name -match '^(desktop\.ini)$') { continue }
+        $texto = Get-Seguro {
+            if ($f.Extension -eq '.udl') { [IO.File]::ReadAllText($f.FullName, [Text.Encoding]::Unicode) } else { [IO.File]::ReadAllText($f.FullName) }
+        } -Que "leer $($f.FullName)"
+        if (-not $texto) { continue }
+        $lineas = @($texto -split "`r?`n" | Where-Object { $_ -match $patron } | Select-Object -First 10 | ForEach-Object { Protect-Texto $_.Trim() })
+        if ($lineas.Count) {
+            [void]$pistas.Add([ordered]@{ archivo = $f.FullName; modificado = $f.LastWriteTime.ToString('s'); lineas = $lineas; conexion = (Get-DestinoConexion ($lineas -join ';')) })
+            Write-Estado 'OK' ("{0}: {1}" -f $f.FullName, ($lineas | Select-Object -First 1))
+        }
+    }
+    if (-not $pistas.Count) { Write-Estado 'INFO' 'No se encontraron archivos con cadenas de conexión' }
+    return @($pistas)
+}
+
+# Instancias de SQL Server que se anuncian en la red (servicio SQL Browser). Solo consulta, no se conecta.
+function Find-ServidoresSql {
+    $job = Start-Job -ScriptBlock {
+        $t = [System.Data.Sql.SqlDataSourceEnumerator]::Instance.GetDataSources()
+        foreach ($r in $t.Rows) { [pscustomobject]@{ servidor = [string]$r.ServerName; instancia = [string]$r.InstanceName; version = [string]$r.Version } }
+    }
+    $lista = @()
+    if (Wait-Job $job -Timeout 40) { $lista = @(Receive-Job $job -ErrorAction SilentlyContinue | ForEach-Object { [ordered]@{ servidor = $_.servidor; instancia = $_.instancia; version = $_.version } }) }
+    else { Stop-Job $job }
+    Remove-Job $job -Force
+    foreach ($x in $lista) { Write-Estado 'OK' ("SQL Server en la red: {0}{1} (versión {2})" -f $x.servidor, $(if ($x.instancia) { "\$($x.instancia)" } else { '' }), $x.version) }
+    if (-not $lista.Count) { Write-Estado 'INFO' 'No se anuncia ningún SQL Server en la red (puede existir con SQL Browser apagado)' }
+    return $lista
+}
+
+function Get-ProgramasInstalados {
+    $lista = @(foreach ($clave in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*') {
+        Get-ItemProperty -Path $clave -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -and -not $_.SystemComponent -and $_.DisplayName -notmatch '^(Microsoft Visual C\+\+|Microsoft \.NET|Update for|Security Update|Hotfix)' } | ForEach-Object {
+            [ordered]@{ nombre = $_.DisplayName; version = $_.DisplayVersion; editor = $_.Publisher; carpeta = $_.InstallLocation }
+        }
+    } | Sort-Object { $_.nombre } -Unique)
+    Write-Estado 'INFO' ("{0} programas instalados (lista completa en el JSON)" -f $lista.Count)
+    foreach ($p in ($lista | Where-Object { "$($_.nombre) $($_.editor)" -match 'Softech|SQL|Postgre|Firebird|Oracle|MySQL|Gesti|ERP|Tango|Bejerman|Holistor|Calipso|Flexxus|Factur|Sistema' })) { Write-Estado 'INFO' ("  {0} {1} ({2})" -f $p.nombre, $p.version, $p.editor) }
+    return $lista
+}
+
+# ============================================================================
 # 5. Plan para Firebase
 # ============================================================================
 
 function Get-Plan {
-    param($Analisis, $Dsns, $Proveedores)
+    param($Analisis, $Dsns, $Proveedores, $Pistas, $ServidoresSql)
     $plan = New-Object System.Collections.ArrayList
     $bases = New-Object System.Collections.ArrayList
     foreach ($a in $Analisis) {
@@ -442,6 +534,21 @@ function Get-Plan {
             elseif ($tcp -eq $false) { Add-Hallazgo 'origen' 'ERROR' "$txt : NO responde desde esta PC." 'Verificar si la recarga se hace desde otra PC o si hay VPN.' }
             else { Write-Estado 'INFO' $txt }
         }
+    }
+
+    # Conexiones encontradas en archivos de configuración del sistema de gestión
+    foreach ($p in @($Pistas)) {
+        $x = $p.conexion
+        if (-not $x -or -not $x.servidor) { continue }
+        $pto = $(if ($x.puerto) { $x.puerto } else { Get-PuertoProbable "$($x.driver) $($p.lineas -join ' ')" })
+        $tcp = $null
+        if ($pto) { $tcp = Test-Tcp ($x.servidor -replace '\\.*$', '' -replace ',.*$', '') $pto }
+        [void]$bases.Add([ordered]@{ documento = $p.archivo; tipo = 'config'; dsn = $x.dsn; dsnExisteEnEstaPC = $null; servidor = $x.servidor; puerto = $pto; base = $x.base; motor = [string]$x.driver; tcp = $tcp })
+        Write-Estado $(if ($tcp -eq $true) { 'OK' } elseif ($tcp -eq $false) { 'WARNING' } else { 'INFO' }) ("Config {0}: servidor={1} puerto={2} base={3}" -f (Split-Path $p.archivo -Leaf), $x.servidor, $pto, $x.base)
+    }
+    foreach ($q in @($ServidoresSql)) {
+        $nombre = $q.servidor + $(if ($q.instancia) { "\$($q.instancia)" } else { '' })
+        [void]$bases.Add([ordered]@{ documento = 'SQL Browser'; tipo = 'SQL Server'; dsn = $null; dsnExisteEnEstaPC = $null; servidor = $nombre; puerto = $null; base = $null; motor = "SQL Server $($q.version)"; tcp = $null })
     }
 
     $sqlTotal = @($Analisis | ForEach-Object { $_.consultasSql }).Count
@@ -477,7 +584,8 @@ function Write-Resumen {
     & $L ("Fecha: {0}   Equipo: {1}" -f $R.fecha, $R.equipo)
     & $L ''
     & $L '--- SCRIPTS ---'
-    foreach ($e in $R.extracciones) { & $L ("{0} {1} {2}" -f $(if ($e.ok) { 'OK   ' } else { 'ERROR' }), $e.documento, $(if ($e.ok) { "-> $($e.archivoScript)" } else { $e.error })) }
+    if (-not @($R.extracciones | Where-Object { $_ }).Count) { & $L 'No se extrajo ningún script (ver PROBLEMAS). Alternativa: copiarlo a mano con Ctrl+E y usar -Scripts <archivo> -SinCom.' }
+    foreach ($e in ($R.extracciones | Where-Object { $_ })) { & $L ("{0} {1} {2}" -f $(if ($e.ok) { 'OK   ' } else { 'ERROR' }), $e.documento, $(if ($e.ok) { "-> $($e.archivoScript)" } else { $e.error })) }
     foreach ($a in $R.analisis) {
         & $L ''
         & $L ("--- ORIGEN DE DATOS: {0} ---" -f $a.origen)
@@ -494,6 +602,14 @@ function Write-Resumen {
     & $L '--- BASES DE DATOS USADAS ---'
     if (-not @($R.plan.basesDeDatos).Count) { & $L 'Ninguna conexión a base de datos en los scripts.' }
     foreach ($b in $R.plan.basesDeDatos) { & $L ("{0} {1} DSN={2} {3}:{4} base={5} motor={6}" -f $(if ($b.tcp -eq $true) { 'OK   ' } elseif ($b.tcp -eq $false) { 'ERROR' } else { '?    ' }), $b.tipo, $b.dsn, $b.servidor, $b.puerto, $b.base, $b.motor) }
+    & $L ''
+    & $L '--- PISTAS DE CONEXIÓN EN CONFIGURACIONES ---'
+    if (-not @($R.pistasConexion).Count) { & $L 'Ninguna.' }
+    foreach ($p in $R.pistasConexion) { & $L $p.archivo; foreach ($l in $p.lineas) { & $L ("    {0}" -f $l) } }
+    & $L ''
+    & $L '--- SQL SERVER ANUNCIADOS EN LA RED ---'
+    if (-not @($R.servidoresSqlEnRed).Count) { & $L 'Ninguno.' }
+    foreach ($q in $R.servidoresSqlEnRed) { & $L ("{0} {1} {2}" -f $q.servidor, $q.instancia, $q.version) }
     & $L ''
     & $L '--- PROVEEDORES OLE DB RELEVANTES ---'
     foreach ($p in ($R.proveedoresOleDb | Where-Object { $_.relevante })) { & $L ("{0} ({1} bits) {2}" -f $p.progId, $p.bits, $p.descripcion) }
@@ -556,7 +672,7 @@ $dsns = @(Get-Seguro {
         $mapa = Get-ItemProperty (Join-Path $raiz 'ODBC Data Sources') -ErrorAction SilentlyContinue
         Get-ChildItem $raiz -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -ne 'ODBC Data Sources' } | ForEach-Object {
             $v = Get-ItemProperty $_.PSPath
-            [ordered]@{ nombre = $_.PSChildName; driver = $(if ($mapa) { $mapa.($_.PSChildName) } else { $null }); servidor = (@($v.Servername, $v.Server, $v.Host) | Where-Object { $_ } | Select-Object -First 1); puerto = $v.Port; base = $v.Database }
+            [ordered]@{ nombre = $_.PSChildName; driver = $(if ($mapa) { $mapa.($_.PSChildName) } else { $null }); servidor = [string](@($v.Servername, $v.Server, $v.Host) | Where-Object { $_ } | Select-Object -First 1); puerto = $v.Port; base = $v.Database }
         }
     }
 } -PorDefecto @() -Que 'DSN')
@@ -565,8 +681,10 @@ $reporte.dsn = $dsns
 $reporte.extracciones = @()
 if (-not $SinCom) {
     $reporte.extracciones = @(Invoke-Seccion 'Scripts de los documentos (QlikView por COM)' {
-        $docs = Find-Documentos
+        $docs = @()
+        try { $docs = @(Find-Documentos) } catch { throw ("buscando los .qvw: " + $_.Exception.Message) }
         Write-Estado 'INFO' ("{0} documento(s) a analizar" -f $docs.Count)
+        foreach ($d in $docs) { Write-Estado 'INFO' ("  " + $d) }
         Export-ScriptsCom $docs $carpetaScripts
     })
 }
@@ -593,7 +711,10 @@ else {
     $carpetasScript = @($reporte.analisis | ForEach-Object { $_.archivos } | Where-Object { $_.existe } | ForEach-Object { Split-Path $_.ruta } | Sort-Object -Unique)
     $reporte.inventario = Invoke-Seccion 'Inventario de archivos de datos' { Get-InventarioDatos $carpetasScript }
 }
-$reporte.plan = Invoke-Seccion 'Bases de datos y plan para Firebase' { Get-Plan $reporte.analisis $dsns $reporte.proveedoresOleDb }
+$reporte.pistasConexion = @(Invoke-Seccion 'Configuración del sistema de gestión (cadenas de conexión)' { Find-PistasConexion })
+$reporte.servidoresSqlEnRed = @(Invoke-Seccion 'SQL Server en la red' { Find-ServidoresSql })
+$reporte.programasInstalados = @(Invoke-Seccion 'Programas instalados' { Get-ProgramasInstalados })
+$reporte.plan = Invoke-Seccion 'Bases de datos y plan para Firebase' { Get-Plan $reporte.analisis $dsns $reporte.proveedoresOleDb $reporte.pistasConexion $reporte.servidoresSqlEnRed }
 $reporte.hallazgos = @($script:Hallazgos)
 $reporte.erroresInternos = @($script:ErroresInternos)
 $reporte.duracionSegundos = [math]::Round(((Get-Date) - $script:Inicio).TotalSeconds, 1)
