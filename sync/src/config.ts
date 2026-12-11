@@ -17,6 +17,11 @@ export interface JobConfig {
   fields?: string[];
   /** "archivo.cjs#funcion" con la transformación por fila (relativo a config.json). */
   transform?: string;
+  /**
+   * "archivo.cjs#funcion" que arma los documentos a partir de todos los archivos (ej. resúmenes):
+   * recibe el contexto y devuelve { id, data } por documento. Reemplaza a transform/idFields.
+   */
+  generator?: string;
   /** Parámetros libres para la transformación. */
   params: Record<string, unknown>;
   /** Tope de escrituras a Firestore por corrida (la carga inicial se completa en varias). */
@@ -89,10 +94,13 @@ export function parseConfig(raw: unknown, baseDir: string): Config {
     if (!(batchSize >= 1 && batchSize <= 500)) throw new ConfigError(`${where}.batchSize debe estar entre 1 y 500 (límite de Firestore)`);
     const files = req(j.files, `${where}.files`);
     if (!Array.isArray(files) || !files.length) throw new ConfigError(`${where}.files debe ser una lista de archivos .qvd`);
-    const idFields = req(j.idFields, `${where}.idFields`);
-    if (!Array.isArray(idFields) || !idFields.length) throw new ConfigError(`${where}.idFields debe ser una lista de campos`);
-    if (j.transform && !/^[^#]+#[A-Za-z_$][\w$]*$/.test(j.transform)) throw new ConfigError(`${where}.transform debe tener la forma "archivo.cjs#funcion"`);
+    const REF = /^[^#]+#[A-Za-z_$][\w$]*$/;
+    if (j.generator && !REF.test(j.generator)) throw new ConfigError(`${where}.generator debe tener la forma "archivo.cjs#funcion"`);
+    const idFields = j.generator ? (j.idFields ?? []) : req(j.idFields, `${where}.idFields`);
+    if (!Array.isArray(idFields) || (!j.generator && !idFields.length)) throw new ConfigError(`${where}.idFields debe ser una lista de campos`);
+    if (j.transform && !REF.test(j.transform)) throw new ConfigError(`${where}.transform debe tener la forma "archivo.cjs#funcion"`);
     const [tFile, tFn] = j.transform ? String(j.transform).split('#') : [];
+    const [gFile, gFn] = j.generator ? String(j.generator).split('#') : [];
     return {
       name,
       collection,
@@ -101,6 +109,7 @@ export function parseConfig(raw: unknown, baseDir: string): Config {
       idFields: idFields.map(String),
       fields: j.fields,
       transform: j.transform ? `${abs(tFile)}#${tFn}` : undefined,
+      generator: j.generator ? `${abs(gFile)}#${gFn}` : undefined,
       params: j.params ?? {},
       maxWritesPerRun: Number(j.maxWritesPerRun ?? 50000),
       deleteMissing: Boolean(j.deleteMissing),

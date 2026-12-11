@@ -101,7 +101,8 @@ beforeAll(async () => {
   cfg.firebase.projectId = PROJECT;
   cfg.firebase.apiKey = 'demo';
   cfg.firebase.email = ROBOT.email;
-  for (const j of cfg.jobs) j.transform = resolve(__dirname, '../../clients/hd', j.transform.split('#')[0]) + '#' + j.transform.split('#')[1];
+  const abs = (ref: string) => resolve(__dirname, '../../clients/hd', ref.split('#')[0]) + '#' + ref.split('#')[1];
+  for (const j of cfg.jobs) for (const k of ['transform', 'generator']) if (j[k]) j[k] = abs(j[k]);
   writeFileSync(join(dir, 'config.json'), JSON.stringify(cfg));
 });
 
@@ -168,6 +169,24 @@ describe('sincronización desde QVD (reglas de HD)', () => {
     expect(await getDoc('erp_vendedores/V1')).toBeTruthy();
     expect(await getDoc('erp_vendedores/P77')).toBeNull();
 
+    // Resumen mensual para el tablero: neto del encabezado, utilidad del detalle, clientes 1/2+ compras
+    const res = await getDoc('erp_resumen/2025-12');
+    expect(n(res.neto)).toBe(800); // 1000 - 500 (nota de crédito) + 300 (otra base)
+    expect(n(res.netoLineas)).toBe(520); // 198 - 50 + 72 + 300
+    expect(n(res.utilidad)).toBe(210); // 78 - 20 + 32 + 120
+    expect(n(res.comprobantes)).toBe(3);
+    expect(n(res.notasCredito)).toBe(1);
+    expect(n(res.clientes)).toBe(2);
+    expect(n(res.clientes1)).toBe(2);
+    const vend = JSON.parse(res.porVendedor.stringValue);
+    expect(vend.find((v: any) => v.k === 'V1')).toMatchObject({ neto: 500, util: 90, comp: 2, cli: 1 });
+    const det = await getDoc('erp_resumen/2025-12-detalle');
+    const arts = JSON.parse(det.porArticulo.stringValue);
+    expect(arts.find((a: any) => a.k === 'A1')).toMatchObject({ netoL: 498, util: 198, t: 'Nacional', cli: 2 });
+    expect(arts.find((a: any) => a.k === 'OFERTA 3').n).toBe('Sardo San Lucas');
+    expect(JSON.parse(det.porCliente.stringValue).find((c: any) => c.k === 'V1-C1')).toMatchObject({ n: 'Almacen Uno', neto: 500 });
+    expect(await getDoc('erp_resumen/2020-06')).toBeTruthy(); // el resumen va más atrás que el detalle (desde 2019)
+
     const st = await getDoc('_bridge/hd-qlikview');
     expect(st.ok.booleanValue).toBe(true);
   });
@@ -175,7 +194,7 @@ describe('sincronización desde QVD (reglas de HD)', () => {
   it('si los .qvd no cambiaron, no lee nada', () => {
     const r = runSync('run');
     expect(r.code, r.out).toBe(0);
-    expect(r.out.match(/"unchangedFiles":true/g)?.length).toBe(7);
+    expect(r.out.match(/"unchangedFiles":true/g)?.length).toBe(8);
   });
 
   it('cuando cambia un .qvd: actualiza lo modificado y borra lo que ya no está', async () => {
@@ -187,6 +206,8 @@ describe('sincronización desde QVD (reglas de HD)', () => {
     expect(r.out).toMatch(/\[ventas\] ok .*"unchangedFiles":true/);
     expect(n((await getDoc('erp_ventasDetalle/Server1-100-1')).PrecioVenta)).toBe(180);
     expect(await getDoc('erp_ventasDetalle/Server1-100-2')).toBeNull();
+    // el resumen se recalcula: utilidad 2*(180-60)=240 - 20 + 120
+    expect(n((await getDoc('erp_resumen/2025-12')).utilidad)).toBe(340);
   });
 
   it('pasado el tiempo máximo de la corrida no escribe más y lo deja para la próxima', () => {

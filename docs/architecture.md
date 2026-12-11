@@ -55,6 +55,7 @@ Nada entra a la red del cliente: el agente solo abre conexiones salientes.
   - `ctx.table(archivo)` y `ctx.index(archivo, clave)`, para cruzar con otros QVD (los `ApplyMap`/`Join` del script de Qlik);
   - `ctx.params`;
   - `ctx.origen`, el archivo del que vino la fila.
+- **Generadores** (`"generator": "archivo.cjs#funcion"`): en lugar de un documento por fila, la función recorre los archivos (`ctx.rows(archivo)`, sin cargarlos enteros en memoria) y devuelve los documentos que quiera, con su `id`. Así se arma `erp_resumen`: un documento por mes (`2026-03`) con totales y cortes por vendedor, zona, tipo de producto y día, y otro (`2026-03-detalle`) por cliente y artículo. Los cortes van como texto JSON en un solo campo, porque Firestore limita la cantidad de campos por documento. Lo usa el tablero de ventas del CRM.
 - **ID del documento**: los valores de `idFields` unidos con `-` (ej. `Server1-100-2`); `/` se codifica como `%2F`. El transform puede agregar campos derivados, como `base`, que sale del nombre del archivo. Si dos filas tienen el mismo ID, vale la primera.
 - **Campos**: los que devuelve el transform, más `_syncedAt` (hora del servidor de Firestore).
 

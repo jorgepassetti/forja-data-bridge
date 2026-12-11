@@ -40,10 +40,13 @@ function parseConfig(raw, baseDir) {
     if (!(batchSize >= 1 && batchSize <= 500)) throw new ConfigError(`${where}.batchSize debe estar entre 1 y 500 (l\xEDmite de Firestore)`);
     const files = req(j.files, `${where}.files`);
     if (!Array.isArray(files) || !files.length) throw new ConfigError(`${where}.files debe ser una lista de archivos .qvd`);
-    const idFields = req(j.idFields, `${where}.idFields`);
-    if (!Array.isArray(idFields) || !idFields.length) throw new ConfigError(`${where}.idFields debe ser una lista de campos`);
-    if (j.transform && !/^[^#]+#[A-Za-z_$][\w$]*$/.test(j.transform)) throw new ConfigError(`${where}.transform debe tener la forma "archivo.cjs#funcion"`);
+    const REF = /^[^#]+#[A-Za-z_$][\w$]*$/;
+    if (j.generator && !REF.test(j.generator)) throw new ConfigError(`${where}.generator debe tener la forma "archivo.cjs#funcion"`);
+    const idFields = j.generator ? j.idFields ?? [] : req(j.idFields, `${where}.idFields`);
+    if (!Array.isArray(idFields) || !j.generator && !idFields.length) throw new ConfigError(`${where}.idFields debe ser una lista de campos`);
+    if (j.transform && !REF.test(j.transform)) throw new ConfigError(`${where}.transform debe tener la forma "archivo.cjs#funcion"`);
     const [tFile, tFn] = j.transform ? String(j.transform).split("#") : [];
+    const [gFile, gFn] = j.generator ? String(j.generator).split("#") : [];
     return {
       name,
       collection,
@@ -52,6 +55,7 @@ function parseConfig(raw, baseDir) {
       idFields: idFields.map(String),
       fields: j.fields,
       transform: j.transform ? `${abs(tFile)}#${tFn}` : void 0,
+      generator: j.generator ? `${abs(gFile)}#${gFn}` : void 0,
       params: j.params ?? {},
       maxWritesPerRun: Number(j.maxWritesPerRun ?? 5e4),
       deleteMissing: Boolean(j.deleteMissing),
@@ -534,8 +538,10 @@ var JobRunner = class {
     return (0, import_node_path4.join)(this.cfg.qvdFolder, file);
   }
   loadTransform(job) {
-    if (!job.transform) return null;
-    const [file, fn] = job.transform.split("#");
+    return job.transform ? this.loadFn(job.transform) : null;
+  }
+  loadFn(ref) {
+    const [file, fn] = ref.split("#");
     const mod = (0, import_node_module.createRequire)(file)(file);
     if (typeof mod[fn] !== "function") throw new Error(`${file} no exporta la funci\xF3n "${fn}"`);
     return mod[fn];
@@ -549,6 +555,7 @@ var JobRunner = class {
         if (!this.tables.has(p)) this.tables.set(p, [...readQvd(p).rows()]);
         return this.tables.get(p);
       },
+      rows: (file) => readQvd(this.qvdPath(file)).rows(),
       index: (file, key) => {
         const k = `${this.qvdPath(file)}|${typeof key === "string" ? key : key.toString()}`;
         if (!this.indexes.has(k)) {
@@ -569,6 +576,11 @@ var JobRunner = class {
   }
   /** Filas de los .qvd del job, ya transformadas y con su ID. */
   *qvdItems(job) {
+    if (job.generator) {
+      const gen = this.loadFn(job.generator);
+      for (const it of gen(this.context(job, ""))) yield { id: toDocId(String(it.id ?? "")), data: it.data };
+      return;
+    }
     const transform = this.loadTransform(job);
     for (const file of job.files) {
       const origen = (0, import_node_path4.basename)(file).replace(/\.qvd$/i, "");
@@ -600,6 +612,9 @@ var JobRunner = class {
     } catch (e) {
       result.ok = false;
       result.error = String(e?.message ?? e);
+    } finally {
+      this.tables.clear();
+      this.indexes.clear();
     }
     return result;
   }

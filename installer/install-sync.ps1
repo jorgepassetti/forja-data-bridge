@@ -245,17 +245,19 @@ Copy-Item $bundle (Join-Path $Destino 'app\sync.cjs') -Force
 Copy-Item (Join-Path $PSScriptRoot 'run-sync.ps1') (Join-Path $Destino 'app\run-sync.ps1') -Force
 Copy-Item (Join-Path $PSScriptRoot 'run-hidden.vbs') (Join-Path $Destino 'app\run-hidden.vbs') -Force
 if (-not $SoloActualizar) {
-    # Transformaciones ("archivo.cjs#funcion", relativas al config): se copian junto al config instalado.
+    # Transformaciones y generadores ("archivo.cjs#funcion", relativos al config): se copian junto al config instalado.
     $cfgDir = Split-Path (Resolve-Path $Config).Path -Parent
     foreach ($j in @($cfg.jobs)) {
-        if (-not $j.transform) { continue }
-        $partes = ([string]$j.transform).Split('#')
-        $origen = $partes[0]
-        if (-not [IO.Path]::IsPathRooted($origen)) { $origen = Join-Path $cfgDir $origen }
-        if (-not (Test-Path -LiteralPath $origen)) { Write-Paso "Falta el archivo de transformación $origen" Red; exit 1 }
-        $nombre = Split-Path $origen -Leaf
-        Copy-Item -LiteralPath $origen (Join-Path $Destino $nombre) -Force
-        $j.transform = $nombre + $(if ($partes.Length -gt 1) { '#' + $partes[1] } else { '' })
+        foreach ($campo in 'transform', 'generator') {
+            if (-not $j.$campo) { continue }
+            $partes = ([string]$j.$campo).Split('#')
+            $origen = $partes[0]
+            if (-not [IO.Path]::IsPathRooted($origen)) { $origen = Join-Path $cfgDir $origen }
+            if (-not (Test-Path -LiteralPath $origen)) { Write-Paso "Falta el archivo de transformación $origen" Red; exit 1 }
+            $nombre = Split-Path $origen -Leaf
+            Copy-Item -LiteralPath $origen (Join-Path $Destino $nombre) -Force
+            $j.$campo = $nombre + $(if ($partes.Length -gt 1) { '#' + $partes[1] } else { '' })
+        }
     }
 }
 Write-Paso 'Programa copiado.' Green

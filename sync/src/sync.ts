@@ -18,14 +18,17 @@ export interface TransformContext {
   /** Nombre del archivo que se está leyendo, sin .qvd (ej. "EncabezadoServer1"). */
   origen: string;
   params: Record<string, unknown>;
-  /** Todas las filas de otro .qvd (se lee una sola vez por corrida). */
+  /** Todas las filas de otro .qvd (se lee una sola vez por job). */
   table(file: string): QvdRow[];
+  /** Filas de un .qvd una por una, sin guardarlas en memoria (para archivos grandes). */
+  rows(file: string): Iterable<QvdRow>;
   /** Índice clave -> fila de otro .qvd (la primera fila gana, como un left join de QlikView). */
   index(file: string, key: string | ((r: QvdRow) => unknown)): Map<string, QvdRow>;
   serialToDate(serial: number): Date;
 }
 
 export type TransformFn = (row: QvdRow, ctx: TransformContext) => Record<string, unknown> | null | undefined;
+export type GeneratorFn = (ctx: TransformContext) => Iterable<{ id: string; data: Record<string, unknown> }>;
 
 export interface JobResult {
   job: string;
@@ -82,11 +85,14 @@ export class JobRunner {
   }
 
   loadTransform(job: JobConfig): TransformFn | null {
-    if (!job.transform) return null;
-    const [file, fn] = job.transform.split('#');
+    return job.transform ? (this.loadFn(job.transform) as TransformFn) : null;
+  }
+
+  private loadFn(ref: string): (...args: any[]) => any {
+    const [file, fn] = ref.split('#');
     const mod = createRequire(file)(file);
     if (typeof mod[fn] !== 'function') throw new Error(`${file} no exporta la función "${fn}"`);
-    return mod[fn] as TransformFn;
+    return mod[fn];
   }
 
   private context(job: JobConfig, origen: string): TransformContext {
@@ -98,6 +104,7 @@ export class JobRunner {
         if (!this.tables.has(p)) this.tables.set(p, [...readQvd(p).rows()]);
         return this.tables.get(p)!;
       },
+      rows: (file) => readQvd(this.qvdPath(file)).rows(),
       index: (file, key) => {
         const k = `${this.qvdPath(file)}|${typeof key === 'string' ? key : key.toString()}`;
         if (!this.indexes.has(k)) {
@@ -119,6 +126,11 @@ export class JobRunner {
 
   /** Filas de los .qvd del job, ya transformadas y con su ID. */
   *qvdItems(job: JobConfig): Generator<Item> {
+    if (job.generator) {
+      const gen = this.loadFn(job.generator) as GeneratorFn;
+      for (const it of gen(this.context(job, ''))) yield { id: toDocId(String(it.id ?? '')), data: it.data };
+      return;
+    }
     const transform = this.loadTransform(job);
     for (const file of job.files) {
       const origen = basename(file).replace(/\.qvd$/i, '');
@@ -152,6 +164,10 @@ export class JobRunner {
     } catch (e: any) {
       result.ok = false;
       result.error = String(e?.message ?? e);
+    } finally {
+      // Las tablas en memoria son por job: liberar antes del siguiente (los .qvd grandes pesan).
+      this.tables.clear();
+      this.indexes.clear();
     }
     return result;
   }

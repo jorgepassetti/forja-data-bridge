@@ -103,6 +103,25 @@
       "deleteMissing": true
     },
     {
+      "name": "resumen",
+      "collection": "erp_resumen",
+      "files": [
+        "EncabezadoServer1.qvd",
+        "EncabezadoServer2.qvd",
+        "DetalleServer1.qvd",
+        "DetalleServer2.qvd"
+      ],
+      "dependsOn": [
+        "StkFer_Articulos.qvd",
+        "Stk_TiposArticulos.qvd"
+      ],
+      "generator": "transform.cjs#resumenVentas",
+      "params": {
+        "desde": "2019-01-01"
+      },
+      "deleteMissing": true
+    },
+    {
       "name": "ventas",
       "collection": "erp_ventas",
       "files": [

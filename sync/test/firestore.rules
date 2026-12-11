@@ -5,7 +5,7 @@ service cloud.firestore {
   match /databases/{database}/documents {
     function isSyncAgent() { return request.auth != null && request.auth.token.role == 'sync'; }
     function isErpCollection(c) {
-      return c in ['erp_ventas', 'erp_ventasDetalle', 'erp_clientes', 'erp_articulos', 'erp_listasPrecios', 'erp_zonas', 'erp_vendedores'];
+      return c in ['erp_ventas', 'erp_ventasDetalle', 'erp_clientes', 'erp_articulos', 'erp_listasPrecios', 'erp_zonas', 'erp_vendedores', 'erp_resumen'];
     }
     match /{erpCollection}/{id} {
       allow write: if isErpCollection(erpCollection) && isSyncAgent();
