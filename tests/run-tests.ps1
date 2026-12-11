@@ -10,6 +10,7 @@
     5. Que ningún secreto de variables de entorno aparezca en los reportes.
     6. Que test-postgres.ps1 termine bien contra un puerto cerrado.
     7. Que el diagnóstico QlikView lea QVD/scripts y oculte las contraseñas del lineage.
+    8. Que extraer-qlikview analice un script (conexión, SQL, archivos, tablas) sin filtrar contraseñas.
 
   Uso:  powershell -ExecutionPolicy Bypass -File tests\run-tests.ps1
 #>
@@ -155,6 +156,50 @@ if ($json) {
     $txt = Get-UltimoJson $salida4 'resumen-qlikview-*.txt'
     Assert ($txt -and (Get-Content $txt.FullName -Raw) -notmatch [regex]::Escape($claveQv)) 'ni en el resumen'
     Assert ($r.salida -notmatch [regex]::Escape($claveQv)) 'ni en la consola'
+}
+
+Write-Host "`n== 7. Análisis de un script de QlikView copiado a mano ==" -ForegroundColor Cyan
+$qvDir = Join-Path $tmp 'qv'
+$datos = Join-Path $qvDir 'Datos'
+New-Item -ItemType Directory $datos -Force | Out-Null
+'id,total' | Set-Content (Join-Path $datos 'ventas_2026.csv')
+$claveScript = 'ClaveScript' + (Get-Random)
+@"
+///$tab Main
+SET ThousandSep='.';
+ODBC CONNECT32 TO [ERP_SQL;DATABASE=gestion;SERVER=127.0.0.1;PORT=1;UID=lector;PWD=$claveScript];
+DIRECTORY Datos;
+// comentario: FROM [no_cuenta.csv]
+Ventas:
+LOAD id, total FROM [ventas_*.csv] (txt, codepage is 1252, embedded labels, delimiter is ',');
+Clientes:
+SQL SELECT c.codigo, c.nombre FROM dbo.clientes c JOIN dbo.zonas z ON z.id = c.zona;
+Articulos:
+LOAD * FROM articulos.dbf (dbase);
+STORE Ventas INTO ventas.qvd (qvd);
+"@ | Set-Content (Join-Path $qvDir 'carga.txt') -Encoding UTF8
+$salida5 = Join-Path $tmp 'r5'
+$r = Invoke-Script (Join-Path $raiz 'diagnostic\extraer-qlikview.ps1') @('-Scripts', "`"$(Join-Path $qvDir 'carga.txt')`"", '-SinCom', '-SinInventario', '-TimeoutMs', '800', '-Salida', "`"$salida5`"")
+Assert ($r.codigo -eq 0) 'extraer-qlikview termina con código 0' $r.salida
+$json = Get-UltimoJson $salida5 'extraer-qlikview-*.json'
+Assert ([bool]$json) 'genera el JSON'
+if ($json) {
+    $texto = [IO.File]::ReadAllText($json.FullName)
+    $obj = $null
+    try { $obj = $texto | ConvertFrom-Json } catch { }
+    Assert ([bool]$obj) 'el JSON es válido'
+    $a = @($obj.analisis)[0]
+    Assert (@($a.conexiones)[0].conexion.base -eq 'gestion' -and @($a.conexiones)[0].conexion.dsn -eq 'ERP_SQL') 'detecta la conexión (DSN y base)'
+    Assert (($a.tablasSql -contains 'dbo.clientes') -and ($a.tablasSql -contains 'dbo.zonas')) 'detecta tablas de SQL con JOIN'
+    $csv = @($a.archivos | Where-Object { $_.formato -eq 'csv' })[0]
+    Assert ($csv -and $csv.existe -and $csv.archivos -eq 1) 'resuelve DIRECTORY + comodín y encuentra el CSV'
+    Assert (@($a.archivos | Where-Object { $_.enScript -match 'no_cuenta' }).Count -eq 0) 'ignora rutas en comentarios'
+    Assert (($a.tablasQlik -contains 'Ventas') -and ($a.tablasQlik -contains 'Clientes') -and ($a.tablasQlik -contains 'Articulos')) 'detecta las tablas que arma QlikView'
+    Assert (@($obj.plan.opciones).Count -ge 2) 'propone opciones para Firebase'
+    Assert ($texto -notmatch [regex]::Escape($claveScript)) 'la contraseña no aparece en el JSON'
+    $qvs = Get-ChildItem $salida5 -Recurse -Filter *.qvs | Select-Object -First 1
+    Assert ($qvs -and (Get-Content $qvs.FullName -Raw) -notmatch [regex]::Escape($claveScript)) 'ni en el .qvs guardado'
+    Assert ($r.salida -notmatch [regex]::Escape($claveScript)) 'ni en la consola'
 }
 
 Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue

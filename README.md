@@ -8,6 +8,7 @@ Tiene 3 pasos, cada uno con un `.bat` para correr con doble clic:
 |---|---|---|---|
 | 1 | `1-diagnostico.bat` | Releva el servidor: Windows, herramientas, PostgreSQL, ODBC/QlikView, red, proxy, firewall, servicios, reloj | **No.** Solo escribe el reporte en `reports\` |
 | 1b | `1b-diagnostico-qlikview.bat` | En la PC de QlikView: cómo se conecta (DSN, cadena de conexión, SQL de cada QVD), recargas programadas, si la base responde desde ahí y si se podrían sacar los datos desde esa PC | **No** |
+| 1c | `1c-extraer-qlikview.bat` | En la PC de QlikView (con QlikView cerrado): extrae el script de carga de cada `.qvw` (sobre una copia), analiza de dónde salen los datos (conexiones, SQL, archivos), lista proveedores OLE DB, inventaría archivos de datos y propone cómo llevarlos a Firebase | **No** |
 | 2 | `2-probar-postgres.bat` | Prueba DNS → puerto → protocolo → login → consultas de lectura. Opcional: exporta la **estructura** de la base (sin datos) | **No.** Sesión `READ ONLY` |
 | 3 | `3-instalar-sync.bat` | Instala el sincronizador como tarea programada cada 5 minutos | Sí: crea `C:\ForjaDataBridge` y una tarea programada. Pide confirmación. Requiere administrador |
 
@@ -76,6 +77,22 @@ En la PC donde está QlikView, doble clic en `1b-diagnostico-qlikview.bat`. Busc
 
 Si encuentra un DSN de PostgreSQL, el siguiente paso es probar el login con ese mismo DSN: `test-postgres.ps1 -Dsn "<nombre>" -Usuario <usuario> -Explorar`.
 
+## Paso 1c — Scripts de carga de QlikView
+
+Cuando los `.qvw` tienen los datos adentro (sin `.qvd`), el origen solo se ve en el **script de carga**. Con QlikView **cerrado**, doble clic en `1c-extraer-qlikview.bat`:
+
+1. Busca los `.qvw` (unidades de red, Documentos, Escritorio; los 10 más recientes) o usa `-Documentos`.
+2. Copia cada uno a una carpeta temporal y abre **la copia** por automatización de QlikView (COM) solo para leer el script. No recarga, no guarda y el original nunca se abre. Si un documento pide usuario o muestra un diálogo, se corta a los 3 minutos.
+3. Guarda cada script en `reports\scripts-qlikview-EQUIPO-FECHA\*.qvs` (contraseñas ocultas) y lo analiza: `CONNECT`, consultas `SQL`, archivos de `LOAD ... FROM` (resolviendo `DIRECTORY` y comodines; dice si existen y cuándo cambiaron), `BINARY`, `STORE` y las tablas que arma.
+4. Prueba si cada base de datos responde desde esa PC, lista los proveedores OLE DB y hace un inventario de carpetas con `.dbf/.csv/.txt/.xls/.mdb/.qvd`.
+5. Propone cómo replicarlo en Firebase: **A** mismas consultas SQL directo a la base, **B** leer los mismos archivos, **C** exportar desde QlikView las tablas ya armadas (`STORE ... INTO ... (txt)`).
+
+Si la automatización no funciona, copiar el script a mano (abrir el `.qvw`, Ctrl+E, Ctrl+A, Ctrl+C, pegar en un `.txt`) y analizarlo con:
+
+```powershell
+.\diagnostic\extraer-qlikview.ps1 -Scripts C:\Temp\script.txt -SinCom
+```
+
 ## Paso 2 — Prueba de PostgreSQL
 
 Necesitás servidor, puerto, base y usuario (idealmente el usuario de solo lectura, ver [docs/visita-cliente.md](docs/visita-cliente.md)). Doble clic en `2-probar-postgres.bat` y responder las preguntas, o:
@@ -114,7 +131,7 @@ Logs en `C:\ForjaDataBridge\logs\` (14 días). El estado de la última corrida q
 ## Qué compartir y qué no
 
 **Compartir** (no tienen secretos):
-- `reports\diagnostico-*.json` y `reports\diagnostico-qlikview-*.json`
+- `reports\diagnostico-*.json`, `reports\diagnostico-qlikview-*.json` y `reports\extraer-qlikview-*.json` con la carpeta `scripts-qlikview-*`
 - `reports\test-postgres-*.json` y `reports\esquema-*.json`
 - capturas de la consola si algo falla
 
@@ -152,8 +169,9 @@ npm run build               # regenera sync/dist/sync.cjs (se versiona: el servi
 
 ```text
 forja-data-bridge/
-├── 1-diagnostico.bat  1b-diagnostico-qlikview.bat  2-probar-postgres.bat  3-instalar-sync.bat
-├── diagnostic/   diagnostico.ps1, diagnostico-qlikview.ps1, test-postgres.ps1
+├── 1-diagnostico.bat  1b-diagnostico-qlikview.bat  1c-extraer-qlikview.bat
+├── 2-probar-postgres.bat  3-instalar-sync.bat
+├── diagnostic/   diagnostico.ps1, diagnostico-qlikview.ps1, extraer-qlikview.ps1, test-postgres.ps1
 ├── installer/    install-node.ps1, install-sync.ps1, run-sync.ps1
 ├── sync/         agente Node + TypeScript (src/, test/, dist/sync.cjs, config.example.json)
 ├── tests/        run-tests.ps1
