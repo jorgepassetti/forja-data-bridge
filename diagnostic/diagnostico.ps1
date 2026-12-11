@@ -820,7 +820,17 @@ $json = Protect-Texto ($reporte | ConvertTo-Json -Depth 12)
 [IO.File]::WriteAllText($rutaJson, $json, (New-Object System.Text.UTF8Encoding $false))
 Write-Resumen $reporte $rutaTxt
 
-foreach ($r in $reporte.recomendaciones) { Write-Estado 'INFO' $r }
+# Mostrar en la terminal el mismo resumen que queda en el .txt
+Write-Host ''
+Write-Host '================ RESUMEN ================' -ForegroundColor Cyan
+foreach ($linea in (Get-Content $rutaTxt -Encoding UTF8)) {
+    $color = 'Gray'
+    if ($linea -match '^---') { $color = 'Cyan' }
+    elseif ($linea -match '^\[ERROR\]|^ERROR ') { $color = 'Red' }
+    elseif ($linea -match '^\[WARNING\]|^WARNING ') { $color = 'Yellow' }
+    elseif ($linea -match '^OK ') { $color = 'Green' }
+    Write-Host $linea -ForegroundColor $color
+}
 Write-Host ''
 $colorFinal = switch ($reporte.estadoGeneral) { 'OK' { 'Green' } 'WARNING' { 'Yellow' } 'ERROR' { 'Red' } default { 'DarkYellow' } }
 Write-Host ("Estado general: {0}" -f $reporte.estadoGeneral) -ForegroundColor $colorFinal
