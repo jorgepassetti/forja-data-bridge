@@ -116,12 +116,21 @@ Se hace **después** de analizar el diagnóstico y la estructura, para definir q
 2. Tener el JSON de una **service account** de Firebase con rol *Cloud Datastore User*.
 3. Clic derecho en `3-instalar-sync.bat` → **Ejecutar como administrador**.
 
-El instalador: instala Node portable (verificado), copia todo a `C:\ForjaDataBridge`, guarda la contraseña de PostgreSQL cifrada con DPAPI y la service account en una carpeta que solo leen SYSTEM y Administradores, ejecuta una **prueba completa** y recién ahí registra la tarea `\Forja\ForjaDataBridge-Sync`.
+**Variante QVD (HD Distribuciones):** en lugar de consultar PostgreSQL, el sincronizador lee los mismos `.qvd` que usa QlikView y aplica las mismas reglas del script de carga. El config ya está armado en `sync\clients\hd\config.json` (+ `transform.cjs`); solo falta poner en `qvdFolder` la carpeta de los QVD **como ruta UNC** (`\\SERVIDOR\carpeta`, no `Z:`), e instalar con un usuario que tenga acceso a esa carpeta:
+
+```powershell
+.\installer\install-sync.ps1 -Config .\sync\clients\hd\config.json -Usuario EQUIPO\usuario
+```
+
+Los `.qvd` se leen solo cuando cambian (tamaño/fecha); si QlikView no recargó, la corrida no lee ni escribe nada. Ver [docs/architecture.md](docs/architecture.md#origen-qvd).
+
+El instalador: instala Node portable (verificado), copia todo a `C:\ForjaDataBridge`, guarda la contraseña de PostgreSQL (si hay) cifrada con DPAPI y la service account en una carpeta que solo leen SYSTEM y Administradores, ejecuta una **prueba completa** y recién ahí registra la tarea `\Forja\ForjaDataBridge-Sync`.
 
 ```powershell
 C:\ForjaDataBridge\app\run-sync.ps1 -Comando test      # probar
 C:\ForjaDataBridge\app\run-sync.ps1 -Comando dry-run   # ver qué escribiría, sin escribir
 C:\ForjaDataBridge\app\run-sync.ps1                    # sincronizar ahora
+C:\ForjaDataBridge\runtime\node\node.exe C:\ForjaDataBridge\app\sync.cjs inspect-qvd X:\ruta\Tabla.qvd   # ver campos y 5 filas de un QVD
 .\installer\install-sync.ps1 -SoloActualizar           # actualizar el programa
 .\installer\install-sync.ps1 -Desinstalar
 ```

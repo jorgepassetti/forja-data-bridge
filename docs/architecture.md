@@ -4,6 +4,7 @@
  Red del cliente                                        Google Cloud
 ┌──────────────────────────────────────────┐         ┌──────────────────────┐
 │ PostgreSQL ◄── SELECT (sesión READ ONLY) │         │                      │
+│  o archivos .qvd de QlikView (lectura)   │         │                      │
 │     ▲                                    │  HTTPS  │ oauth2.googleapis.com│
 │     │  Task Scheduler cada 5 min         │ saliente│ firestore.googleapis │
 │ run-sync.ps1 ──► node.exe sync.cjs ──────┼────────►│   colecciones        │
@@ -71,12 +72,42 @@ Se guarda un hash por documento (`state/<job>.json`). Una fila que no cambió no
 - Tipos: `numeric` → número (`"numericAs": "string"` si hace falta precisión exacta), `bigint` → número si entra seguro, `date/timestamp` → Timestamp, `json` → mapa, `bytea` → bytes.
 - `_bridge/<agentId>`: última corrida, duración, `ok`, `lastSuccessAt`, y por job filas leídas/escritas/sin cambios/borradas, cursor y error. Sirve para mostrar en el CRM "última sincronización" y alertar si `lastSuccessAt` es viejo.
 
+## Origen QVD
+
+Cuando la base no es accesible pero QlikView ya genera archivos `.qvd` (caso HD Distribuciones), el agente lee esos archivos directamente. Es "la misma info tal cual": son las tablas que QlikView extrae del ERP.
+
+```json
+{
+  "qvdFolder": "\\\\SERVIDOR\\Qlikview\\QVD",
+  "jobs": [{
+    "name": "ventasDetalle",
+    "collection": "erp_ventasDetalle",
+    "files": ["DetalleServer1.qvd", "DetalleServer2.qvd"],
+    "dependsOn": ["EncabezadoServer1.qvd", "EncabezadoServer2.qvd"],
+    "idFields": ["base", "NroMovVenta", "NroRenglon"],
+    "transform": "transform.cjs#ventasDetalle",
+    "params": { "desde": "2024-01-01" },
+    "deleteMissing": true
+  }]
+}
+```
+
+- **Lector propio** (`src/qvd.ts`, sin dependencias): cabecera XML + tablas de símbolos + registros empaquetados por bits. Fechas Qlik (días desde 30/12/1899) → Timestamp; duales número/texto → número o texto según corresponda. Se lee el archivo completo en memoria (los QVD de HD son de decenas de MB como mucho).
+- **Solo lectura**: abre los `.qvd` para leer; no toca QlikView ni sus archivos.
+- **Cambios**: firma = tamaño + fecha de modificación de `files` + `dependsOn`. Si nada cambió desde la última corrida completa, el job no lee nada (`unchangedFiles: true`). Si cambió, recorre todo y escribe solo los documentos cuyo hash cambió (igual que `snapshot`).
+- **Transformaciones** (`transform: "archivo.cjs#funcion"`, relativo al config): función JS que recibe cada fila y devuelve el documento (o `null` para descartarla). Tiene `ctx.table(archivo)` y `ctx.index(archivo, clave)` para cruzar con otros QVD (los `ApplyMap`/`Join` del script de Qlik), `ctx.params` y `ctx.origen` (archivo de la fila). Las reglas de HD están en `sync/clients/hd/transform.cjs`: filtro `CodFormulario<>0`, importes × `Signo`, descuento del encabezado en el detalle, `KeyClienteMaestro`, mapa de OFERTAS, días de visita, etc.
+- **ID**: `idFields` unidos con `-` (ej. `Server1-100-2`); el transform puede agregar campos derivados (como `base`, sacado del nombre del archivo).
+- **Tope**: `maxWritesPerRun` (50 000) limita escrituras por corrida; la carga inicial grande se completa en varias corridas y los borrados se aplican recién cuando no quedan pendientes.
+- **Permisos**: la tarea debe correr con un usuario que pueda leer la carpeta de red (SYSTEM no ve unidades mapeadas y entra a la red como la cuenta del equipo). Usar ruta UNC.
+- `inspect-qvd <archivo> [--filas 5]` muestra tabla, campos, registros, lineage y filas de ejemplo (con secretos redactados).
+
 ## Comandos
 
 | Comando | Uso |
 |---|---|
 | `run` | Lo ejecuta la tarea programada |
-| `test` | Conecta a PostgreSQL, ejecuta cada consulta con `LIMIT 1`, escribe/lee/borra un documento de prueba en Firestore |
+| `test` | Conecta a PostgreSQL y ejecuta cada consulta con `LIMIT 1`; en jobs QVD lee las cabeceras, carga el transform y verifica que salgan documentos con ID. Escribe/lee/borra un documento de prueba en Firestore |
+| `inspect-qvd` | Estructura y filas de ejemplo de un `.qvd` |
 | `dry-run` | Lee la primera página de cada job y muestra un documento de ejemplo, sin escribir |
 | `reset --job X` | Borra el estado local del job: la próxima corrida resincroniza desde `initialCursor` |
 

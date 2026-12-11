@@ -73,13 +73,14 @@ function setTypeParsers(numericAs: 'number' | 'string') {
 
 export async function connect(cfg: Config): Promise<pg.Client> {
   setTypeParsers(cfg.numericAs);
+  if (!cfg.postgres) throw new Error('Falta la sección "postgres" en config.json');
   const client = new pg.Client({
     host: cfg.postgres.host,
     port: cfg.postgres.port,
     database: cfg.postgres.database,
     user: cfg.postgres.user,
     password: process.env.PGPASSWORD, // la inyecta run-sync.ps1; nunca va en config.json
-    ssl: cfg.postgres.ssl as any,
+    ssl: cfg.postgres!.ssl as any,
     application_name: 'forja-data-bridge',
     connectionTimeoutMillis: 15000,
   });
@@ -87,6 +88,6 @@ export async function connect(cfg: Config): Promise<pg.Client> {
   // Sesión de solo lectura: aunque el usuario tuviera permisos de escritura,
   // cualquier INSERT/UPDATE/DELETE falla.
   await client.query('SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY');
-  await client.query(`SET statement_timeout = ${Math.max(1000, Math.floor(cfg.postgres.statementTimeoutMs))}`);
+  await client.query(`SET statement_timeout = ${Math.max(1000, Math.floor(cfg.postgres!.statementTimeoutMs))}`);
   return client;
 }

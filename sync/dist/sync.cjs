@@ -216,8 +216,8 @@ var require_postgres_date = __commonJS({
     function bcYearToNegativeYear(year) {
       return -(year - 1);
     }
-    function is0To99(num) {
-      return num >= 0 && num < 100;
+    function is0To99(num2) {
+      return num2 >= 0 && num2 < 100;
     }
   }
 });
@@ -2393,18 +2393,18 @@ var require_buffer_writer = __commonJS({
           oldBuffer.copy(this.buffer, 0, 0, this.offset);
         }
       }
-      addInt32(num) {
+      addInt32(num2) {
         this.ensure(4);
-        this.buffer[this.offset++] = num >>> 24 & 255;
-        this.buffer[this.offset++] = num >>> 16 & 255;
-        this.buffer[this.offset++] = num >>> 8 & 255;
-        this.buffer[this.offset++] = num >>> 0 & 255;
+        this.buffer[this.offset++] = num2 >>> 24 & 255;
+        this.buffer[this.offset++] = num2 >>> 16 & 255;
+        this.buffer[this.offset++] = num2 >>> 8 & 255;
+        this.buffer[this.offset++] = num2 >>> 0 & 255;
         return this;
       }
-      addInt16(num) {
+      addInt16(num2) {
         this.ensure(2);
-        this.buffer[this.offset++] = num >>> 8 & 255;
-        this.buffer[this.offset++] = num >>> 0 & 255;
+        this.buffer[this.offset++] = num2 >>> 8 & 255;
+        this.buffer[this.offset++] = num2 >>> 0 & 255;
         return this;
       }
       addCString(string) {
@@ -5329,8 +5329,8 @@ var require_lib2 = __commonJS({
 
 // src/cli.ts
 var import_node_os = require("node:os");
-var import_node_fs5 = require("node:fs");
-var import_node_path4 = require("node:path");
+var import_node_fs6 = require("node:fs");
+var import_node_path5 = require("node:path");
 
 // src/config.ts
 var import_node_fs = require("node:fs");
@@ -5349,9 +5349,8 @@ function validCollectionPath(p) {
 function parseConfig(raw, baseDir) {
   if (!raw || typeof raw !== "object") throw new ConfigError("config.json no es un objeto JSON");
   const c = raw;
-  const pg2 = req(c.postgres, "postgres");
   const fb = req(c.firebase, "firebase");
-  const abs = (p) => (0, import_node_path.isAbsolute)(p) ? p : (0, import_node_path.resolve)(baseDir, p);
+  const abs = (p) => (0, import_node_path.isAbsolute)(p) || /^\\\\/.test(p) ? p : (0, import_node_path.resolve)(baseDir, p);
   const jobsRaw = req(c.jobs, "jobs");
   if (!Array.isArray(jobsRaw) || jobsRaw.length === 0) throw new ConfigError('"jobs" debe ser una lista con al menos un job');
   const names = /* @__PURE__ */ new Set();
@@ -5361,44 +5360,81 @@ function parseConfig(raw, baseDir) {
     if (!NAME_RE.test(name)) throw new ConfigError(`${where}.name solo admite letras, n\xFAmeros, "_" y "-"`);
     if (names.has(name)) throw new ConfigError(`Job repetido: ${name}`);
     names.add(name);
+    const source = j.source ?? (j.files ? "qvd" : "postgres");
+    if (source !== "postgres" && source !== "qvd") throw new ConfigError(`${where}.source debe ser "postgres" o "qvd"`);
+    const collection = req(j.collection, `${where}.collection`);
+    if (!validCollectionPath(collection)) throw new ConfigError(`${where}.collection no es una ruta de colecci\xF3n v\xE1lida: ${collection}`);
+    const batchSize = Number(j.batchSize ?? 500);
+    if (!(batchSize >= 1 && batchSize <= 500)) throw new ConfigError(`${where}.batchSize debe estar entre 1 y 500 (l\xEDmite de Firestore)`);
+    const common = {
+      name,
+      collection,
+      source,
+      deleteMissing: Boolean(j.deleteMissing),
+      allowMassDelete: Boolean(j.allowMassDelete),
+      batchSize,
+      params: j.params ?? {},
+      maxWritesPerRun: Number(j.maxWritesPerRun ?? 5e4)
+    };
+    if (source === "qvd") {
+      const files = req(j.files, `${where}.files`);
+      if (!Array.isArray(files) || !files.length) throw new ConfigError(`${where}.files debe ser una lista de archivos .qvd`);
+      const idFields = req(j.idFields, `${where}.idFields`);
+      if (!Array.isArray(idFields) || !idFields.length) throw new ConfigError(`${where}.idFields debe ser una lista de campos`);
+      if (j.transform && !/^[^#]+#[A-Za-z_$][\w$]*$/.test(j.transform)) throw new ConfigError(`${where}.transform debe tener la forma "archivo.cjs#funcion"`);
+      return {
+        ...common,
+        mode: "snapshot",
+        query: "",
+        idColumn: "",
+        files: files.map(String),
+        dependsOn: (j.dependsOn ?? []).map(String),
+        idFields: idFields.map(String),
+        fields: j.fields,
+        transform: j.transform ? abs(String(j.transform).split("#")[0]) + "#" + String(j.transform).split("#")[1] : void 0,
+        maxRowsPerRun: Number(j.maxRowsPerRun ?? Number.MAX_SAFE_INTEGER)
+      };
+    }
     const mode = j.mode ?? (j.cursorColumn ? "incremental" : "snapshot");
     if (mode !== "incremental" && mode !== "snapshot") throw new ConfigError(`${where}.mode debe ser "incremental" o "snapshot"`);
     if (mode === "incremental" && !j.cursorColumn) throw new ConfigError(`${where}: el modo incremental necesita "cursorColumn"`);
-    const collection = req(j.collection, `${where}.collection`);
-    if (!validCollectionPath(collection)) throw new ConfigError(`${where}.collection no es una ruta de colecci\xF3n v\xE1lida: ${collection}`);
     const query = String(req(j.query, `${where}.query`)).trim().replace(/;+\s*$/, "");
     if (/;/.test(query)) throw new ConfigError(`${where}.query debe ser una sola sentencia SELECT`);
     if (!/^(select|with)\b/i.test(query)) throw new ConfigError(`${where}.query debe empezar con SELECT o WITH`);
-    const batchSize = Number(j.batchSize ?? 500);
-    if (!(batchSize >= 1 && batchSize <= 500)) throw new ConfigError(`${where}.batchSize debe estar entre 1 y 500 (l\xEDmite de Firestore)`);
     return {
-      name,
-      collection,
+      ...common,
       mode,
       query,
       idColumn: req(j.idColumn, `${where}.idColumn`),
       cursorColumn: j.cursorColumn,
       initialCursor: j.initialCursor,
-      deleteMissing: Boolean(j.deleteMissing),
-      allowMassDelete: Boolean(j.allowMassDelete),
-      batchSize,
+      files: [],
+      dependsOn: [],
+      idFields: [],
       maxRowsPerRun: Number(j.maxRowsPerRun ?? 2e4)
     };
   });
+  const usaPg = jobs.some((j) => j.source === "postgres");
+  const usaQvd = jobs.some((j) => j.source === "qvd");
+  const pg2 = usaPg ? req(c.postgres, "postgres") : c.postgres;
+  if (usaQvd && !c.qvdFolder && jobs.some((j) => j.source === "qvd" && j.files.some((f) => !(0, import_node_path.isAbsolute)(f) && !/^\\\\/.test(f)))) {
+    throw new ConfigError('Falta "qvdFolder" (carpeta de los .qvd) en config.json');
+  }
   const agentId = String(c.agentId ?? "default");
   if (!NAME_RE.test(agentId)) throw new ConfigError('"agentId" solo admite letras, n\xFAmeros, "_" y "-"');
   return {
     agentId,
     timezone: c.timezone,
     numericAs: c.numericAs === "string" ? "string" : "number",
-    postgres: {
+    qvdFolder: c.qvdFolder ? String(c.qvdFolder) : void 0,
+    postgres: pg2 ? {
       host: req(pg2.host, "postgres.host"),
       port: Number(pg2.port ?? 5432),
       database: req(pg2.database, "postgres.database"),
       user: req(pg2.user, "postgres.user"),
       ssl: pg2.ssl,
       statementTimeoutMs: Number(pg2.statementTimeoutMs ?? 12e4)
-    },
+    } : void 0,
     firebase: {
       projectId: req(fb.projectId, "firebase.projectId"),
       databaseId: fb.databaseId ?? "(default)",
@@ -5711,6 +5747,7 @@ function setTypeParsers(numericAs) {
 }
 async function connect(cfg) {
   setTypeParsers(cfg.numericAs);
+  if (!cfg.postgres) throw new Error('Falta la secci\xF3n "postgres" en config.json');
   const client = new esm_default.Client({
     host: cfg.postgres.host,
     port: cfg.postgres.port,
@@ -5728,26 +5765,174 @@ async function connect(cfg) {
   return client;
 }
 
-// src/state.ts
+// src/qvd.ts
 var import_node_fs4 = require("node:fs");
+var decodeXml = (s) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n))).replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16))).replace(/&amp;/g, "&");
+function tag(xml, name) {
+  const m = xml.match(new RegExp(`<${name}>([\\s\\S]*?)</${name}>`));
+  return m ? decodeXml(m[1]) : "";
+}
+var num = (xml, name) => Number(tag(xml, name) || 0);
+var QvdError = class extends Error {
+};
+function parseHeader(buf) {
+  const endTag = "</QvdTableHeader>";
+  const end = buf.indexOf(endTag, 0, "utf8");
+  if (end < 0) throw new QvdError("No es un QVD v\xE1lido (falta </QvdTableHeader>)");
+  const xml = buf.toString("utf8", 0, end + endTag.length);
+  let dataStart = end + endTag.length;
+  while (dataStart < buf.length && (buf[dataStart] === 13 || buf[dataStart] === 10 || buf[dataStart] === 0)) dataStart++;
+  const fieldsXml = xml.match(/<QvdFieldHeader>[\s\S]*?<\/QvdFieldHeader>/g) ?? [];
+  const fields = fieldsXml.map((f) => ({
+    name: tag(f, "FieldName"),
+    bitOffset: num(f, "BitOffset"),
+    bitWidth: num(f, "BitWidth"),
+    bias: num(f, "Bias"),
+    noOfSymbols: num(f, "NoOfSymbols"),
+    offset: num(f, "Offset"),
+    length: num(f, "Length"),
+    type: (tag(f.replace(/<Tags>[\s\S]*?<\/Tags>/, ""), "Type") || "UNKNOWN").toUpperCase()
+  }));
+  const resto = xml.replace(/<Fields>[\s\S]*<\/Fields>/, "");
+  const lineage = (resto.match(/<LineageInfo>[\s\S]*?<\/LineageInfo>/g) ?? []).map((l) => ({
+    discriminator: tag(l, "Discriminator"),
+    statement: tag(l, "Statement")
+  }));
+  const header = {
+    tableName: tag(resto, "TableName"),
+    creatorDoc: tag(resto, "CreatorDoc"),
+    createUtcTime: tag(resto, "CreateUtcTime"),
+    noOfRecords: num(resto, "NoOfRecords"),
+    recordByteSize: num(resto, "RecordByteSize"),
+    offset: num(resto.replace(/<Lineage>[\s\S]*<\/Lineage>/, ""), "Offset"),
+    length: num(resto.replace(/<Lineage>[\s\S]*<\/Lineage>/, ""), "Length"),
+    fields,
+    lineage
+  };
+  if (header.recordByteSize > 0 && header.length !== header.noOfRecords * header.recordByteSize) {
+    throw new QvdError(`Cabecera inconsistente: Length ${header.length} \u2260 ${header.noOfRecords} \xD7 ${header.recordByteSize}`);
+  }
+  return { header, dataStart };
+}
+var FECHA_TEXTO = /^\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}/;
+var NUMERO_TEXTO = /^[\s$%+-]*\d[\d.,\s]*%?$/;
+function qlikSerialToDate(serial) {
+  const ms = Math.round((serial - 25569) * 864e5);
+  const u = new Date(ms);
+  return new Date(u.getUTCFullYear(), u.getUTCMonth(), u.getUTCDate(), u.getUTCHours(), u.getUTCMinutes(), u.getUTCSeconds(), u.getUTCMilliseconds());
+}
+function readSymbols(buf, start, field) {
+  const out = new Array(field.noOfSymbols);
+  let p = start;
+  const end = start + field.length;
+  const str = () => {
+    const z = buf.indexOf(0, p);
+    if (z < 0 || z >= end + 1) throw new QvdError(`Texto sin terminar en el campo ${field.name}`);
+    const s = buf.toString("utf8", p, z);
+    p = z + 1;
+    return s;
+  };
+  for (let i = 0; i < field.noOfSymbols; i++) {
+    const type = buf[p++];
+    switch (type) {
+      case 1:
+        out[i] = { n: buf.readInt32LE(p), t: null };
+        p += 4;
+        break;
+      case 2:
+        out[i] = { n: buf.readDoubleLE(p), t: null };
+        p += 8;
+        break;
+      case 4:
+        out[i] = { n: null, t: str() };
+        break;
+      case 5: {
+        const n = buf.readInt32LE(p);
+        p += 4;
+        out[i] = { n, t: str() };
+        break;
+      }
+      case 6: {
+        const n = buf.readDoubleLE(p);
+        p += 8;
+        out[i] = { n, t: str() };
+        break;
+      }
+      default:
+        throw new QvdError(`Tipo de s\xEDmbolo desconocido ${type} en el campo ${field.name}`);
+    }
+  }
+  return out;
+}
+function toValue2(s, type) {
+  const esFecha = type === "DATE" || type === "TIMESTAMP";
+  if (s.n !== null && s.t === null) return esFecha ? qlikSerialToDate(s.n) : s.n;
+  if (s.n === null) return s.t;
+  if (esFecha || FECHA_TEXTO.test(s.t) && s.n > 0 && s.n < 2e5 && type !== "ASCII") return qlikSerialToDate(s.n);
+  if (type === "ASCII") return s.t;
+  if (NUMERO_TEXTO.test(s.t)) return s.n;
+  return s.t;
+}
+function readQvdBuffer(buf) {
+  const { header, dataStart } = parseHeader(buf);
+  const tableStart = dataStart + header.offset;
+  if (tableStart + header.length > buf.length) {
+    throw new QvdError("El archivo est\xE1 incompleto (\xBFQlikView lo est\xE1 escribiendo?)");
+  }
+  const valores = header.fields.map((f) => readSymbols(buf, dataStart + f.offset, f).map((s) => toValue2(s, f.type)));
+  function* rows() {
+    const fields = header.fields;
+    const size = header.recordByteSize;
+    for (let r = 0; r < header.noOfRecords; r++) {
+      const base = tableStart + r * size;
+      const row = {};
+      for (let k = 0; k < fields.length; k++) {
+        const f = fields[k];
+        let raw = 0;
+        if (f.bitWidth > 0) {
+          const first = base + (f.bitOffset >> 3);
+          const shift = f.bitOffset & 7;
+          const nBytes = shift + f.bitWidth + 7 >> 3;
+          let acc = 0;
+          for (let b = nBytes - 1; b >= 0; b--) acc = acc * 256 + buf[first + b];
+          raw = Math.floor(acc / 2 ** shift) % 2 ** f.bitWidth;
+        }
+        const idx = raw + f.bias;
+        row[f.name] = idx < 0 ? null : valores[k][idx] ?? null;
+      }
+      yield row;
+    }
+  }
+  return { header, rows };
+}
+function readQvd(path) {
+  return readQvdBuffer((0, import_node_fs4.readFileSync)(path));
+}
+function fileSignature(path) {
+  const s = (0, import_node_fs4.statSync)(path);
+  return `${s.size}-${Math.floor(s.mtimeMs)}`;
+}
+
+// src/state.ts
+var import_node_fs5 = require("node:fs");
 var import_node_path3 = require("node:path");
 var emptyState = () => ({ cursor: null, hashes: {}, lastSuccessAt: null });
 function loadState(dir, job) {
   const file = (0, import_node_path3.join)(dir, `${job}.json`);
-  if (!(0, import_node_fs4.existsSync)(file)) return emptyState();
+  if (!(0, import_node_fs5.existsSync)(file)) return emptyState();
   try {
-    return { ...emptyState(), ...JSON.parse((0, import_node_fs4.readFileSync)(file, "utf8")) };
+    return { ...emptyState(), ...JSON.parse((0, import_node_fs5.readFileSync)(file, "utf8")) };
   } catch {
-    (0, import_node_fs4.renameSync)(file, `${file}.corrupt-${Date.now()}`);
+    (0, import_node_fs5.renameSync)(file, `${file}.corrupt-${Date.now()}`);
     return emptyState();
   }
 }
 function saveState(dir, job, state) {
-  (0, import_node_fs4.mkdirSync)(dir, { recursive: true });
+  (0, import_node_fs5.mkdirSync)(dir, { recursive: true });
   const file = (0, import_node_path3.join)(dir, `${job}.json`);
   const tmp = `${file}.tmp`;
-  (0, import_node_fs4.writeFileSync)(tmp, JSON.stringify(state));
-  (0, import_node_fs4.renameSync)(tmp, file);
+  (0, import_node_fs5.writeFileSync)(tmp, JSON.stringify(state));
+  (0, import_node_fs5.renameSync)(tmp, file);
 }
 function pidAlive(pid) {
   try {
@@ -5758,25 +5943,25 @@ function pidAlive(pid) {
   }
 }
 function acquireLock(dir, staleMs = 60 * 60 * 1e3) {
-  (0, import_node_fs4.mkdirSync)(dir, { recursive: true });
+  (0, import_node_fs5.mkdirSync)(dir, { recursive: true });
   const file = (0, import_node_path3.join)(dir, "sync.lock");
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const fd = (0, import_node_fs4.openSync)(file, "wx");
-      (0, import_node_fs4.writeFileSync)(fd, JSON.stringify({ pid: process.pid, startedAt: (/* @__PURE__ */ new Date()).toISOString() }));
-      (0, import_node_fs4.closeSync)(fd);
-      return () => (0, import_node_fs4.rmSync)(file, { force: true });
+      const fd = (0, import_node_fs5.openSync)(file, "wx");
+      (0, import_node_fs5.writeFileSync)(fd, JSON.stringify({ pid: process.pid, startedAt: (/* @__PURE__ */ new Date()).toISOString() }));
+      (0, import_node_fs5.closeSync)(fd);
+      return () => (0, import_node_fs5.rmSync)(file, { force: true });
     } catch (e) {
       if (e.code !== "EEXIST") throw e;
       let stale = false;
       try {
-        const info = JSON.parse((0, import_node_fs4.readFileSync)(file, "utf8"));
-        stale = !pidAlive(Number(info.pid)) || Date.now() - (0, import_node_fs4.statSync)(file).mtimeMs > staleMs;
+        const info = JSON.parse((0, import_node_fs5.readFileSync)(file, "utf8"));
+        stale = !pidAlive(Number(info.pid)) || Date.now() - (0, import_node_fs5.statSync)(file).mtimeMs > staleMs;
       } catch {
         stale = true;
       }
       if (!stale) return null;
-      (0, import_node_fs4.rmSync)(file, { force: true });
+      (0, import_node_fs5.rmSync)(file, { force: true });
     }
   }
   return null;
@@ -5784,6 +5969,8 @@ function acquireLock(dir, staleMs = 60 * 60 * 1e3) {
 
 // src/sync.ts
 var import_node_crypto2 = require("node:crypto");
+var import_node_module = require("node:module");
+var import_node_path4 = require("node:path");
 function rowHash(row) {
   const norm = (v) => {
     if (v instanceof Date) return v.toISOString();
@@ -5808,13 +5995,80 @@ var JobRunner = class {
     this.fs = fs;
     this.log = log;
   }
+  tables = /* @__PURE__ */ new Map();
+  indexes = /* @__PURE__ */ new Map();
+  qvdPath(file) {
+    if ((0, import_node_path4.isAbsolute)(file) || /^\\\\/.test(file) || /^[A-Za-z]:[\\/]/.test(file)) return file;
+    if (!this.cfg.qvdFolder) throw new Error("Falta qvdFolder en config.json");
+    return (0, import_node_path4.join)(this.cfg.qvdFolder, file);
+  }
+  loadTransform(job) {
+    if (!job.transform) return null;
+    const [file, fn] = job.transform.split("#");
+    const mod = (0, import_node_module.createRequire)(file)(file);
+    if (typeof mod[fn] !== "function") throw new Error(`${file} no exporta la funci\xF3n "${fn}"`);
+    return mod[fn];
+  }
+  context(job, origen) {
+    return {
+      origen,
+      params: job.params,
+      table: (file) => {
+        const p = this.qvdPath(file);
+        if (!this.tables.has(p)) this.tables.set(p, [...readQvd(p).rows()]);
+        return this.tables.get(p);
+      },
+      index: (file, key) => {
+        const k = `${this.qvdPath(file)}|${typeof key === "string" ? key : key.toString()}`;
+        if (!this.indexes.has(k)) {
+          const m = /* @__PURE__ */ new Map();
+          const getKey = typeof key === "string" ? (r) => r[key] : key;
+          for (const r of this.context(job, origen).table(file)) {
+            const v = getKey(r);
+            if (v === null || v === void 0) continue;
+            const ks = String(v);
+            if (!m.has(ks)) m.set(ks, r);
+          }
+          this.indexes.set(k, m);
+        }
+        return this.indexes.get(k);
+      },
+      serialToDate: qlikSerialToDate
+    };
+  }
+  /** Filas de los .qvd del job, ya transformadas y con su ID. */
+  *qvdItems(job) {
+    const transform = this.loadTransform(job);
+    for (const file of job.files) {
+      const origen = (0, import_node_path4.basename)(file).replace(/\.qvd$/i, "");
+      const ctx = this.context(job, origen);
+      for (const row of readQvd(this.qvdPath(file)).rows()) {
+        let data;
+        if (transform) data = transform(row, ctx);
+        else if (job.fields) data = Object.fromEntries(job.fields.map((f) => [f, row[f] ?? null]));
+        else data = { ...row };
+        if (!data) {
+          yield { id: null, data: {} };
+          continue;
+        }
+        const partes = job.idFields.map((f) => f === "_origen" ? origen : data[f] ?? row[f]);
+        const id = partes.some((x) => x === null || x === void 0 || x === "") ? null : toDocId(partes.map(String).join("-"));
+        yield { id, data };
+      }
+    }
+  }
+  /** Firma de todos los archivos que usa el job: si no cambió, no hace falta releerlos. */
+  qvdSignature(job) {
+    return [...job.files, ...job.dependsOn].map((f) => `${f}:${fileSignature(this.qvdPath(f))}`).join("|");
+  }
   async run(job, opts = {}) {
     const result = { job: job.name, ok: true, read: 0, written: 0, unchanged: 0, deleted: 0, skipped: 0 };
     try {
       const state = loadState(this.cfg.stateDir, job.name);
-      if (job.mode === "incremental") await this.incremental(job, state, result, opts);
+      if (job.source === "qvd") await this.qvd(job, state, result, opts);
+      else if (job.mode === "incremental") await this.incremental(job, state, result, opts);
       else await this.snapshot(job, state, result, opts);
-      result.cursor = state.cursor?.value ?? null;
+      result.cursor = job.source === "qvd" ? null : state.cursor?.value ?? null;
     } catch (e) {
       result.ok = false;
       result.error = String(e?.message ?? e);
@@ -5867,68 +6121,117 @@ var JobRunner = class {
       saveState(this.cfg.stateDir, job.name, state);
     }
   }
-  async snapshot(job, state, r, opts) {
-    const seen = {};
-    let afterId = null;
-    let pending = [];
-    const flush = async () => {
-      if (opts.dryRun) {
-        r.written += pending.length;
-      } else {
-        await this.fs.commit(pending);
-        r.written += pending.length;
-      }
-      pending = [];
-    };
-    for (; ; ) {
-      const q = snapshotPage(job, afterId, job.batchSize);
-      const { rows } = await this.db.query(q.text, q.values);
-      if (rows.length === 0) break;
-      r.read += rows.length;
-      for (const row of rows) {
-        const { id: rawId, data } = splitRow(row);
-        afterId = String(rawId);
-        const id = toDocId(String(rawId ?? ""));
-        if (!id) {
-          r.skipped++;
-          continue;
-        }
-        const h = rowHash(data);
-        seen[id] = h;
-        if (state.hashes[id] === h) {
-          r.unchanged++;
-          continue;
-        }
-        pending.push({ kind: "set", path: `${job.collection}/${id}`, data });
-        if (pending.length >= job.batchSize) await flush();
-      }
-      if (rows.length < job.batchSize) break;
-      if (r.read > job.maxRowsPerRun) {
-        throw new Error(
-          `La consulta devuelve m\xE1s de maxRowsPerRun (${job.maxRowsPerRun}) filas. El modo snapshot es para tablas chicas; us\xE1 modo incremental o sub\xED el l\xEDmite.`
-        );
-      }
+  async qvd(job, state, r, opts) {
+    const firma = this.qvdSignature(job);
+    if (!opts.dryRun && state.cursor?.value === firma && !state.cursor.id) {
+      r.unchangedFiles = true;
+      return;
     }
-    await flush();
-    const missing = Object.keys(state.hashes).filter((id) => !(id in seen));
-    if (missing.length > 0 && job.deleteMissing) {
-      const prev = Object.keys(state.hashes).length;
-      if (!job.allowMassDelete && missing.length > 10 && missing.length > prev * 0.5) {
-        throw new Error(
-          `Se iban a borrar ${missing.length} de ${prev} documentos. Se cancela por seguridad (\xBFla consulta cambi\xF3 o devolvi\xF3 vac\xEDo?). Si es correcto, pon\xE9 "allowMassDelete": true.`
-        );
-      }
-      for (let i = 0; i < missing.length; i += 500) {
-        const chunk = missing.slice(i, i + 500);
-        if (!opts.dryRun) await this.fs.commit(chunk.map((id) => ({ kind: "delete", path: `${job.collection}/${id}` })));
-        r.deleted += chunk.length;
-      }
-    }
+    const pendientes = await this.syncItems(job, state, r, opts, this.qvdItems(job), false);
     if (!opts.dryRun) {
-      state.hashes = seen;
-      state.lastSuccessAt = (/* @__PURE__ */ new Date()).toISOString();
+      state.cursor = { value: firma, id: pendientes ? "pendiente" : "" };
       saveState(this.cfg.stateDir, job.name, state);
     }
+  }
+  async snapshot(job, state, r, opts) {
+    const db = this.db;
+    async function* pages() {
+      let afterId = null;
+      let leidas = 0;
+      for (; ; ) {
+        const q = snapshotPage(job, afterId, job.batchSize);
+        const { rows } = await db.query(q.text, q.values);
+        if (rows.length === 0) return;
+        leidas += rows.length;
+        for (const row of rows) {
+          const { id: rawId, data } = splitRow(row);
+          afterId = String(rawId);
+          yield { id: toDocId(String(rawId ?? "")), data };
+        }
+        if (rows.length < job.batchSize) return;
+        if (leidas > job.maxRowsPerRun) {
+          throw new Error(
+            `La consulta devuelve m\xE1s de maxRowsPerRun (${job.maxRowsPerRun}) filas. El modo snapshot es para tablas chicas; us\xE1 modo incremental o sub\xED el l\xEDmite.`
+          );
+        }
+      }
+    }
+    await this.syncItems(job, state, r, opts, pages(), true);
+    if (!opts.dryRun) saveState(this.cfg.stateDir, job.name, state);
+  }
+  /**
+   * Sincronización por comparación completa: escribe lo que cambió, borra lo que ya no está.
+   * Devuelve true si quedaron escrituras pendientes por el tope maxWritesPerRun.
+   */
+  async syncItems(job, state, r, opts, items, _postgres) {
+    const seen = /* @__PURE__ */ new Set();
+    const synced = {};
+    let pending = [];
+    let tope = false;
+    let ejemplo = false;
+    const flush = async () => {
+      if (!pending.length) return;
+      if (!opts.dryRun) await this.fs.commit(pending);
+      for (const w of pending) synced[w.id] = w.h;
+      r.written += pending.length;
+      pending = [];
+    };
+    for await (const item of items) {
+      r.read++;
+      if (!item.id) {
+        r.skipped++;
+        continue;
+      }
+      if (seen.has(item.id)) {
+        r.skipped++;
+        continue;
+      }
+      seen.add(item.id);
+      const h = rowHash(item.data);
+      if (state.hashes[item.id] === h) {
+        synced[item.id] = h;
+        r.unchanged++;
+        continue;
+      }
+      if (r.written + pending.length >= job.maxWritesPerRun) {
+        tope = true;
+        continue;
+      }
+      if (opts.dryRun && !ejemplo) {
+        ejemplo = true;
+        this.log.info(`[${job.name}] ejemplo de documento ${job.collection}/${item.id}`, { doc: item.data });
+      }
+      pending.push({ kind: "set", path: `${job.collection}/${item.id}`, data: item.data, id: item.id, h });
+      if (pending.length >= job.batchSize) await flush();
+    }
+    await flush();
+    const missing = Object.keys(state.hashes).filter((id) => !seen.has(id));
+    if (missing.length && job.deleteMissing) {
+      if (tope) {
+        for (const id of missing) synced[id] = state.hashes[id];
+      } else {
+        const prev = Object.keys(state.hashes).length;
+        if (!job.allowMassDelete && missing.length > 10 && missing.length > prev * 0.5) {
+          throw new Error(
+            `Se iban a borrar ${missing.length} de ${prev} documentos. Se cancela por seguridad (\xBFla consulta o el archivo cambi\xF3 o vino vac\xEDo?). Si es correcto, pon\xE9 "allowMassDelete": true.`
+          );
+        }
+        for (let i = 0; i < missing.length; i += 500) {
+          const chunk = missing.slice(i, i + 500);
+          if (!opts.dryRun) await this.fs.commit(chunk.map((id) => ({ kind: "delete", path: `${job.collection}/${id}` })));
+          r.deleted += chunk.length;
+        }
+      }
+    }
+    if (tope) {
+      r.more = true;
+      this.log.warn(`[${job.name}] se alcanz\xF3 maxWritesPerRun (${job.maxWritesPerRun}); contin\xFAa en la pr\xF3xima corrida`);
+    }
+    if (!opts.dryRun) {
+      state.hashes = synced;
+      state.lastSuccessAt = (/* @__PURE__ */ new Date()).toISOString();
+    }
+    return tope;
   }
 };
 
@@ -5978,7 +6281,7 @@ async function cmdRun(cfg, log, dryRun) {
   const startedAt = /* @__PURE__ */ new Date();
   try {
     const fs = newFirestore(cfg);
-    const db = await connect(cfg);
+    const db = cfg.jobs.some((j) => j.source === "postgres") ? await connect(cfg) : null;
     const results = [];
     try {
       const runner = new JobRunner(cfg, db, fs, log);
@@ -5990,7 +6293,7 @@ async function cmdRun(cfg, log, dryRun) {
         else log.error(`[${job.name}] fall\xF3`, summary);
       }
     } finally {
-      await db.end().catch(() => {
+      await db?.end().catch(() => {
       });
     }
     if (!dryRun) {
@@ -6018,13 +6321,37 @@ async function cmdTest(cfg, log) {
     }
   };
   let db = null;
-  await step(`PostgreSQL ${cfg.postgres.host}:${cfg.postgres.port}/${cfg.postgres.database} (usuario ${cfg.postgres.user})`, async () => {
-    if (!process.env.PGPASSWORD) log.warn("PGPASSWORD no est\xE1 definida (normal si el servidor usa trust/SSPI)");
-    db = await connect(cfg);
-    const { rows } = await db.query("SELECT version() AS v, current_setting($1) AS tz", ["TimeZone"]);
-    return `${String(rows[0].v).split(",")[0]} \xB7 TimeZone=${rows[0].tz}`;
-  });
+  if (cfg.postgres && cfg.jobs.some((j) => j.source === "postgres")) {
+    const pg2 = cfg.postgres;
+    await step(`PostgreSQL ${pg2.host}:${pg2.port}/${pg2.database} (usuario ${pg2.user})`, async () => {
+      if (!process.env.PGPASSWORD) log.warn("PGPASSWORD no est\xE1 definida (normal si el servidor usa trust/SSPI)");
+      db = await connect(cfg);
+      const { rows } = await db.query("SELECT version() AS v, current_setting($1) AS tz", ["TimeZone"]);
+      return `${String(rows[0].v).split(",")[0]} \xB7 TimeZone=${rows[0].tz}`;
+    });
+  }
+  const runner = new JobRunner(cfg, null, newFirestore(cfg), log);
   for (const job of cfg.jobs) {
+    if (job.source === "qvd") {
+      await step(`job "${job.name}" (qvd)`, async () => {
+        const partes = [];
+        for (const f of [...job.files, ...job.dependsOn]) {
+          const q = readQvd(runner.qvdPath(f));
+          partes.push(`${f}: ${q.header.noOfRecords} registros`);
+        }
+        runner.loadTransform(job);
+        let n = 0;
+        for (const item of runner.qvdItems(job)) {
+          if (item.id) {
+            n++;
+            break;
+          }
+        }
+        if (!n) throw new Error("ninguna fila produjo un documento con ID (revisar idFields/transform)");
+        return partes.join(" \xB7 ");
+      });
+      continue;
+    }
     await step(`consulta del job "${job.name}"`, async () => {
       if (!db) throw new Error("sin conexi\xF3n a PostgreSQL");
       const q = job.mode === "incremental" ? incrementalPage(job, null, 1) : snapshotPage(job, null, 1);
@@ -6046,14 +6373,43 @@ async function cmdTest(cfg, log) {
   log.info(failures ? `${failures} prueba(s) fallaron` : "Todo OK");
   return failures ? 1 : 0;
 }
+function inspectQvd(path, filas) {
+  if (!path) {
+    console.error("Indic\xE1 el archivo: sync.cjs inspect-qvd <archivo.qvd>");
+    return 2;
+  }
+  try {
+    const q = readQvd(path);
+    const h = q.header;
+    console.log(`Tabla: ${h.tableName}   Registros: ${h.noOfRecords}   Creado (UTC): ${h.createUtcTime}`);
+    console.log(`Documento que lo gener\xF3: ${h.creatorDoc}`);
+    for (const l of h.lineage) console.log(`Origen: ${redact(l.discriminator)}
+  ${redact(l.statement).slice(0, 500)}`);
+    console.log(`Campos (${h.fields.length}):`);
+    for (const f of h.fields) console.log(`  ${f.name}  [${f.type}, ${f.noOfSymbols} valores distintos]`);
+    let i = 0;
+    for (const row of q.rows()) {
+      if (i++ >= filas) break;
+      console.log(JSON.stringify(row));
+    }
+    return 0;
+  } catch (e) {
+    console.error(`No se pudo leer ${path}: ${e.message}`);
+    return 1;
+  }
+}
 async function main() {
   const { cmd, opts } = args(process.argv.slice(2));
+  if (cmd === "inspect-qvd") return inspectQvd(process.argv[3], Number(opts.filas ?? 5));
   if (!["run", "test", "dry-run", "reset"].includes(cmd)) {
-    console.log(`forja-data-bridge sync ${VERSION}
-Uso: sync.cjs <run|test|dry-run|reset> --config <ruta config.json> [--job nombre]`);
+    console.log(
+      `forja-data-bridge sync ${VERSION}
+Uso: sync.cjs <run|test|dry-run|reset> --config <ruta config.json> [--job nombre]
+     sync.cjs inspect-qvd <archivo.qvd> [--filas 5]`
+    );
     return cmd === "help" || cmd === "--help" ? 0 : 2;
   }
-  const configPath = opts.config ?? (0, import_node_path4.join)(process.cwd(), "config.json");
+  const configPath = opts.config ?? (0, import_node_path5.join)(process.cwd(), "config.json");
   let cfg;
   try {
     cfg = loadConfig(configPath);
@@ -6069,7 +6425,7 @@ Uso: sync.cjs <run|test|dry-run|reset> --config <ruta config.json> [--job nombre
     if (cmd === "reset") {
       const jobs = opts.job ? [opts.job] : [];
       if (!jobs.length) throw new Error("Indic\xE1 --job <nombre>");
-      for (const j of jobs) (0, import_node_fs5.rmSync)((0, import_node_path4.join)(cfg.stateDir, `${j}.json`), { force: true });
+      for (const j of jobs) (0, import_node_fs6.rmSync)((0, import_node_path5.join)(cfg.stateDir, `${j}.json`), { force: true });
       log.info(`Estado de ${jobs.join(", ")} borrado: la pr\xF3xima corrida resincroniza desde initialCursor`);
       return 0;
     }

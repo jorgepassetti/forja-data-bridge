@@ -3,13 +3,15 @@
 //   node sync.cjs test     --config ...   prueba Postgres + Firebase + cada consulta, sin sincronizar
 //   node sync.cjs dry-run  --config ...   lee la primera página de cada job y muestra qué escribiría
 //   node sync.cjs reset    --config ... --job ventas   borra el estado local del job (resincroniza todo)
+//   node sync.cjs inspect-qvd <archivo.qvd> [--filas 5]   muestra campos, registros, origen y primeras filas
 import { hostname } from 'node:os';
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { ConfigError, loadConfig, type Config } from './config.js';
 import { Firestore } from './firestore.js';
-import { Logger } from './log.js';
+import { Logger, redact } from './log.js';
 import { connect, incrementalPage, snapshotPage } from './postgres.js';
+import { readQvd } from './qvd.js';
 import { acquireLock } from './state.js';
 import { JobRunner, type JobResult } from './sync.js';
 
@@ -62,7 +64,7 @@ async function cmdRun(cfg: Config, log: Logger, dryRun: boolean): Promise<number
   const startedAt = new Date();
   try {
     const fs = newFirestore(cfg);
-    const db = await connect(cfg);
+    const db = cfg.jobs.some((j) => j.source === 'postgres') ? await connect(cfg) : null;
     const results: JobResult[] = [];
     try {
       const runner = new JobRunner(cfg, db, fs, log);
@@ -74,7 +76,7 @@ async function cmdRun(cfg: Config, log: Logger, dryRun: boolean): Promise<number
         else log.error(`[${job.name}] falló`, summary);
       }
     } finally {
-      await db.end().catch(() => {});
+      await db?.end().catch(() => {});
     }
     if (!dryRun) {
       try {
@@ -103,18 +105,42 @@ async function cmdTest(cfg: Config, log: Logger): Promise<number> {
   };
 
   let db: Awaited<ReturnType<typeof connect>> | null = null;
-  await step(`PostgreSQL ${cfg.postgres.host}:${cfg.postgres.port}/${cfg.postgres.database} (usuario ${cfg.postgres.user})`, async () => {
-    if (!process.env.PGPASSWORD) log.warn('PGPASSWORD no está definida (normal si el servidor usa trust/SSPI)');
-    db = await connect(cfg);
-    const { rows } = await db.query('SELECT version() AS v, current_setting($1) AS tz', ['TimeZone']);
-    return `${String(rows[0].v).split(',')[0]} · TimeZone=${rows[0].tz}`;
-  });
+  if (cfg.postgres && cfg.jobs.some((j) => j.source === 'postgres')) {
+    const pg = cfg.postgres;
+    await step(`PostgreSQL ${pg.host}:${pg.port}/${pg.database} (usuario ${pg.user})`, async () => {
+      if (!process.env.PGPASSWORD) log.warn('PGPASSWORD no está definida (normal si el servidor usa trust/SSPI)');
+      db = await connect(cfg);
+      const { rows } = await db.query('SELECT version() AS v, current_setting($1) AS tz', ['TimeZone']);
+      return `${String(rows[0].v).split(',')[0]} · TimeZone=${rows[0].tz}`;
+    });
+  }
 
+  const runner = new JobRunner(cfg, null, newFirestore(cfg), log);
   for (const job of cfg.jobs) {
+    if (job.source === 'qvd') {
+      await step(`job "${job.name}" (qvd)`, async () => {
+        const partes: string[] = [];
+        for (const f of [...job.files, ...job.dependsOn]) {
+          const q = readQvd(runner.qvdPath(f));
+          partes.push(`${f}: ${q.header.noOfRecords} registros`);
+        }
+        runner.loadTransform(job);
+        let n = 0;
+        for (const item of runner.qvdItems(job)) {
+          if (item.id) {
+            n++;
+            break;
+          }
+        }
+        if (!n) throw new Error('ninguna fila produjo un documento con ID (revisar idFields/transform)');
+        return partes.join(' · ');
+      });
+      continue;
+    }
     await step(`consulta del job "${job.name}"`, async () => {
       if (!db) throw new Error('sin conexión a PostgreSQL');
       const q = job.mode === 'incremental' ? incrementalPage(job, null, 1) : snapshotPage(job, null, 1);
-      const { rows, fields } = await db.query(q.text, q.values);
+      const { rows, fields } = await (db as any).query(q.text, q.values);
       return `${fields.length - (job.mode === 'incremental' ? 2 : 1)} columnas, ${rows.length ? 'devuelve filas' : 'sin filas'}`;
     });
   }
@@ -134,10 +160,40 @@ async function cmdTest(cfg: Config, log: Logger): Promise<number> {
   return failures ? 1 : 0;
 }
 
+function inspectQvd(path: string | undefined, filas: number): number {
+  if (!path) {
+    console.error('Indicá el archivo: sync.cjs inspect-qvd <archivo.qvd>');
+    return 2;
+  }
+  try {
+    const q = readQvd(path);
+    const h = q.header;
+    console.log(`Tabla: ${h.tableName}   Registros: ${h.noOfRecords}   Creado (UTC): ${h.createUtcTime}`);
+    console.log(`Documento que lo generó: ${h.creatorDoc}`);
+    for (const l of h.lineage) console.log(`Origen: ${redact(l.discriminator)}\n  ${redact(l.statement).slice(0, 500)}`);
+    console.log(`Campos (${h.fields.length}):`);
+    for (const f of h.fields) console.log(`  ${f.name}  [${f.type}, ${f.noOfSymbols} valores distintos]`);
+    let i = 0;
+    for (const row of q.rows()) {
+      if (i++ >= filas) break;
+      console.log(JSON.stringify(row));
+    }
+    return 0;
+  } catch (e: any) {
+    console.error(`No se pudo leer ${path}: ${e.message}`);
+    return 1;
+  }
+}
+
 async function main(): Promise<number> {
   const { cmd, opts } = args(process.argv.slice(2));
+  if (cmd === 'inspect-qvd') return inspectQvd(process.argv[3], Number(opts.filas ?? 5));
   if (!['run', 'test', 'dry-run', 'reset'].includes(cmd)) {
-    console.log(`forja-data-bridge sync ${VERSION}\nUso: sync.cjs <run|test|dry-run|reset> --config <ruta config.json> [--job nombre]`);
+    console.log(
+      `forja-data-bridge sync ${VERSION}\n` +
+        'Uso: sync.cjs <run|test|dry-run|reset> --config <ruta config.json> [--job nombre]\n' +
+        '     sync.cjs inspect-qvd <archivo.qvd> [--filas 5]',
+    );
     return cmd === 'help' || cmd === '--help' ? 0 : 2;
   }
   const configPath = opts.config ?? join(process.cwd(), 'config.json');

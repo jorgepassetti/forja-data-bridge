@@ -24,7 +24,7 @@ describe('config', () => {
     expect(c.jobs[0].query).toBe('SELECT * FROM v');
     expect(c.jobs[0].batchSize).toBe(500);
     expect(c.stateDir).toBe('/base/state');
-    expect(c.postgres.port).toBe(5432);
+    expect(c.postgres!.port).toBe(5432);
   });
 
   it('rechaza consultas que no son SELECT o tienen varias sentencias', () => {

@@ -1,24 +1,28 @@
 ﻿<#
 .SYNOPSIS
-  Forja Data Bridge - Instala el sincronizador PostgreSQL -> Firestore como tarea programada.
+  Forja Data Bridge - Instala el sincronizador (PostgreSQL o archivos .qvd) -> Firestore como tarea programada.
 
 .DESCRIPTION
   Requiere administrador (crea una carpeta en C:\ y una tarea que corre como SYSTEM).
   Pasos, cada uno visible y con confirmación:
     1. Crea C:\ForjaDataBridge\ {app, runtime, secrets, state, logs}
-    2. Copia el sincronizador (sync\dist\sync.cjs), el lanzador y config.json
+    2. Copia el sincronizador (sync\dist\sync.cjs), el lanzador, config.json y los
+       archivos de transformación que el config use (ej. transform.cjs)
     3. Instala Node portable (install-node.ps1) si hace falta
     4. Guarda los secretos:
          - service account de Firebase -> secrets\service-account.json
-         - contraseña de PostgreSQL     -> secrets\pg-password.bin (cifrada con DPAPI de la máquina)
+         - contraseña de PostgreSQL     -> secrets\pg-password.bin (cifrada con DPAPI de la máquina;
+                                          solo si el config tiene sección "postgres")
        y restringe la carpeta secrets a SYSTEM y Administradores.
-    5. Ejecuta "test" (Postgres + Firestore) antes de programar nada
+    5. Ejecuta "test" (origen de datos + Firestore) antes de programar nada
     6. Registra la tarea \Forja\ForjaDataBridge-Sync cada N minutos
 
   No abre puertos, no toca el firewall ni PostgreSQL.
 
 .EXAMPLE
   .\install-sync.ps1 -ServiceAccount D:\clave-firebase.json
+.EXAMPLE
+  .\install-sync.ps1 -Config ..\sync\clients\hd\config.json -Usuario EQUIPO\usuario   # leyendo .qvd de una carpeta de red
 .EXAMPLE
   .\install-sync.ps1 -SoloActualizar        # reemplaza solo el programa (después de bajar una versión nueva)
 .EXAMPLE
@@ -103,7 +107,25 @@ if (-not $SoloActualizar) {
     Write-Host ''
     Write-Paso 'Resumen:' White
     Write-Paso "  Carpeta de instalación : $Destino"
-    Write-Paso "  PostgreSQL             : $($cfg.postgres.user)@$($cfg.postgres.host):$($cfg.postgres.port)/$($cfg.postgres.database)"
+    if ($cfg.postgres) {
+        Write-Paso "  PostgreSQL             : $($cfg.postgres.user)@$($cfg.postgres.host):$($cfg.postgres.port)/$($cfg.postgres.database)"
+    }
+    if ($cfg.qvdFolder) {
+        Write-Paso "  Carpeta de QVD         : $($cfg.qvdFolder)"
+        if (-not (Test-Path -LiteralPath $cfg.qvdFolder)) { Write-Paso '  Atención: esa carpeta no existe o no es accesible desde esta sesión.' Yellow }
+        # Una tarea como SYSTEM no ve unidades mapeadas (Z:) y en carpetas de red entra con la cuenta
+        # del equipo, que normalmente no tiene permiso en el recurso compartido.
+        $esRed = $cfg.qvdFolder.StartsWith('\\')
+        if (-not $esRed -and $cfg.qvdFolder -match '^[A-Za-z]:') {
+            try { $esRed = ([IO.DriveInfo]$cfg.qvdFolder.Substring(0, 2)).DriveType -eq 'Network' } catch { $esRed = $false }
+        }
+        if ($esRed -and $cfg.qvdFolder -match '^[A-Za-z]:') {
+            Write-Paso '  Atención: es una unidad de red mapeada; la tarea no la verá. Usar la ruta UNC (\\SERVIDOR\carpeta) en qvdFolder.' Yellow
+        }
+        if ($esRed -and -not $Usuario) {
+            Write-Paso '  Atención: carpeta de red + tarea como SYSTEM: probablemente no tenga permiso. Recomendado: -Usuario EQUIPO\usuario.' Yellow
+        }
+    }
     Write-Paso "  Firebase               : proyecto $($cfg.firebase.projectId) (cuenta $($sa.client_email))"
     Write-Paso "  Jobs                   : $(($cfg.jobs | ForEach-Object { "$($_.name) -> $($_.collection)" }) -join ', ')"
     Write-Paso "  Frecuencia             : cada $IntervaloMinutos minutos, como $(if ($Usuario) { $Usuario } else { 'SYSTEM' })"
@@ -116,7 +138,20 @@ if (-not $SoloActualizar) {
 foreach ($d in 'app', 'runtime', 'secrets', 'state', 'logs') { New-Item -ItemType Directory (Join-Path $Destino $d) -Force | Out-Null }
 Copy-Item $bundle (Join-Path $Destino 'app\sync.cjs') -Force
 Copy-Item (Join-Path $PSScriptRoot 'run-sync.ps1') (Join-Path $Destino 'app\run-sync.ps1') -Force
-if (-not $SoloActualizar) { Copy-Item $Config (Join-Path $Destino 'config.json') -Force }
+if (-not $SoloActualizar) {
+    # Transformaciones ("archivo.cjs#funcion", relativas al config): se copian junto al config instalado.
+    $cfgDir = Split-Path (Resolve-Path $Config).Path -Parent
+    foreach ($j in @($cfg.jobs)) {
+        if (-not $j.transform) { continue }
+        $partes = ([string]$j.transform).Split('#')
+        $origen = $partes[0]
+        if (-not [IO.Path]::IsPathRooted($origen)) { $origen = Join-Path $cfgDir $origen }
+        if (-not (Test-Path -LiteralPath $origen)) { Write-Paso "Falta el archivo de transformación $origen" Red; exit 1 }
+        $nombre = Split-Path $origen -Leaf
+        Copy-Item -LiteralPath $origen (Join-Path $Destino $nombre) -Force
+        $j.transform = $nombre + $(if ($partes.Length -gt 1) { '#' + $partes[1] } else { '' })
+    }
+}
 Write-Paso 'Programa copiado.' Green
 
 # ---------------------------------------------------------------------------
@@ -161,8 +196,11 @@ Copy-Item $ServiceAccount (Join-Path $secrets 'service-account.json') -Force
 Write-Paso 'Service account guardada en secrets\ (solo SYSTEM y Administradores pueden leerla).' Green
 Write-Paso 'Ya podés borrar la copia original del JSON de la service account.' Yellow
 
-$pgClave = Read-Host -AsSecureString "  Contraseña de PostgreSQL para '$($cfg.postgres.user)' (Enter si no usa contraseña)"
-if ($pgClave.Length -gt 0) {
+$pgClave = $null
+if ($cfg.postgres) {
+    $pgClave = Read-Host -AsSecureString "  Contraseña de PostgreSQL para '$($cfg.postgres.user)' (Enter si no usa contraseña)"
+}
+if ($pgClave -and $pgClave.Length -gt 0) {
     Add-Type -AssemblyName System.Security
     $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($pgClave)
     try {
@@ -183,7 +221,7 @@ $cfg.firebase | Add-Member -NotePropertyName serviceAccountPath -NotePropertyVal
 # 5. Prueba
 # ---------------------------------------------------------------------------
 Write-Host ''
-Write-Paso 'Probando PostgreSQL, consultas y Firestore...' White
+Write-Paso 'Probando origen de datos, transformaciones y Firestore...' White
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Destino 'app\run-sync.ps1') -Comando test
 if ($LASTEXITCODE -ne 0) {
     Write-Paso 'La prueba falló. Corregir y volver a ejecutar, o probar a mano con:' Red
@@ -204,7 +242,7 @@ if (-not $disparador.Repetition.Duration -and [Environment]::OSVersion.Version -
 }
 $ajustes = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 30) `
     -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-$descripcion = 'Forja Data Bridge: sincroniza consultas de PostgreSQL hacia Firestore. Logs en ' + (Join-Path $Destino 'logs')
+$descripcion = 'Forja Data Bridge: sincroniza datos (PostgreSQL / QVD) hacia Firestore. Logs en ' + (Join-Path $Destino 'logs')
 
 if ($Usuario) {
     $cred = Get-Credential -UserName $Usuario -Message 'Contraseña de Windows del usuario que ejecutará la tarea'
