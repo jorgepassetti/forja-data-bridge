@@ -213,12 +213,18 @@ if (-not $SoloActualizar) {
         Write-Host ''
         Write-Paso 'La carpeta está en la red: la tarea tiene que correr con un usuario de Windows que pueda abrirla.' White
         if ($sesion) {
-            $r = Read-Host "  Usuario para la tarea [Enter = $sesion]"
-            if ($r) { $Usuario = $r.Trim() } else { $Usuario = $sesion }
+            $r = (Read-Host "  Usuario para la tarea (Enter = $sesion)").Trim()
+            # "s"/"si" = aceptar el propuesto (todas las demás preguntas se contestan con s)
+            if (-not $r -or $r -match '^(s|si|sí|y|yes)$') { $Usuario = $sesion } else { $Usuario = $r }
         } else {
             $Usuario = (Read-Host '  Usuario para la tarea (EQUIPO\usuario)').Trim()
         }
         if (-not $Usuario) { Write-Paso 'Sin usuario no se puede leer la carpeta de red.' Red; exit 1 }
+    }
+    if ($Usuario) {
+        # El usuario tiene que existir (si no, fallan los permisos y la tarea).
+        try { [void](New-Object Security.Principal.NTAccount($Usuario)).Translate([Security.Principal.SecurityIdentifier]) }
+        catch { Write-Paso "No existe el usuario de Windows '$Usuario'. Volver a ejecutar y apretar Enter para usar el propuesto." Red; exit 1 }
     }
 
     Write-Host ''
