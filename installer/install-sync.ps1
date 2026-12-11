@@ -237,6 +237,7 @@ if (-not $SoloActualizar) {
 foreach ($d in 'app', 'runtime', 'secrets', 'state', 'logs') { New-Item -ItemType Directory (Join-Path $Destino $d) -Force | Out-Null }
 Copy-Item $bundle (Join-Path $Destino 'app\sync.cjs') -Force
 Copy-Item (Join-Path $PSScriptRoot 'run-sync.ps1') (Join-Path $Destino 'app\run-sync.ps1') -Force
+Copy-Item (Join-Path $PSScriptRoot 'run-hidden.vbs') (Join-Path $Destino 'app\run-hidden.vbs') -Force
 if (-not $SoloActualizar) {
     # Transformaciones ("archivo.cjs#funcion", relativas al config): se copian junto al config instalado.
     $cfgDir = Split-Path (Resolve-Path $Config).Path -Parent
@@ -291,7 +292,11 @@ if ($Usuario) {
     foreach ($d in 'state', 'logs') { & icacls.exe (Join-Path $Destino $d) /grant "${Usuario}:(OI)(CI)M" | Out-Null }
 }
 
-Save-Clave -Carpeta $secrets -Email $cfg.firebase.email
+if ((Test-Path (Join-Path $secrets 'firebase-password.bin')) -and (Confirm-Paso 'Ya hay una contraseña del robot guardada. ¿Usar esa?')) {
+    Write-Paso 'Se usa la contraseña guardada.' Green
+} else {
+    Save-Clave -Carpeta $secrets -Email $cfg.firebase.email
+}
 
 $cfgInst = Join-Path $Destino 'config.json'
 [IO.File]::WriteAllText($cfgInst, ($cfg | ConvertTo-Json -Depth 10), (New-Object System.Text.UTF8Encoding $false))
@@ -324,14 +329,27 @@ $ajustes = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionT
 $descripcion = 'Forja Data Bridge: sincroniza los .qvd de QlikView hacia Firestore. Logs en ' + (Join-Path $Destino 'logs')
 
 if ($Usuario) {
-    $cred = Get-Credential -UserName $Usuario -Message "Contraseña de Windows de $Usuario (la usa la tarea para abrir la carpeta de red)"
+    $cred = Get-Credential -UserName $Usuario -Message "Contraseña de Windows de $Usuario (si no tiene, dejar vacío y Aceptar)"
     if (-not $cred) { Write-Paso 'Cancelado.' Yellow; exit 1 }
+    $clave = $cred.GetNetworkCredential().Password
     try {
-        Register-ScheduledTask -TaskName $tarea -TaskPath $rutaTarea -Action $accion -Trigger $disparador -Settings $ajustes `
-            -User $cred.UserName -Password $cred.GetNetworkCredential().Password -RunLevel Limited -Description $descripcion -Force | Out-Null
+        if ($clave) {
+            # Con contraseña: corre aunque nadie haya iniciado sesión.
+            Register-ScheduledTask -TaskName $tarea -TaskPath $rutaTarea -Action $accion -Trigger $disparador -Settings $ajustes `
+                -User $cred.UserName -Password $clave -RunLevel Limited -Description $descripcion -Force | Out-Null
+        } else {
+            # Sin contraseña Windows no deja guardar la tarea para que corra sola: corre mientras ese
+            # usuario tenga la sesión abierta, en segundo plano (run-hidden.vbs evita que se vea una ventana).
+            Write-Paso "$Usuario no tiene contraseña: la tarea va a correr mientras ese usuario tenga la sesión abierta (sin ventanas)." Yellow
+            $accionOculta = New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot 'System32\wscript.exe') -WorkingDirectory $Destino `
+                -Argument ('//B //NoLogo "{0}"' -f (Join-Path $Destino 'app\run-hidden.vbs'))
+            $principal = New-ScheduledTaskPrincipal -UserId $Usuario -LogonType Interactive -RunLevel Limited
+            Register-ScheduledTask -TaskName $tarea -TaskPath $rutaTarea -Action $accionOculta -Trigger $disparador -Settings $ajustes `
+                -Principal $principal -Description $descripcion -Force | Out-Null
+        }
     } catch {
         Write-Paso "No se pudo registrar la tarea con $Usuario : $($_.Exception.Message)" Red
-        Write-Paso 'Causas típicas: contraseña incorrecta, o el usuario no tiene contraseña (Windows no deja programar tareas con usuarios sin contraseña).' Yellow
+        Write-Paso 'Causa típica: contraseña de Windows incorrecta.' Yellow
         exit 1
     }
 } else {

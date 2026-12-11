@@ -2,5 +2,6 @@
 # así funcionan igual al clonar o al bajar el ZIP desde GitHub.
 *.ps1 -text
 *.bat -text
+*.vbs -text
 # El bundle es generado
 sync/dist/sync.cjs linguist-generated=true -diff
