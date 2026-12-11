@@ -67,8 +67,9 @@ async function cmdRun(cfg: Config, log: Logger, dryRun: boolean): Promise<number
     const fs = newFirestore(cfg);
     const results: JobResult[] = [];
     const runner = new JobRunner(cfg, fs, log);
+    const deadline = startedAt.getTime() + cfg.maxRunMinutes * 60_000;
     for (const job of cfg.jobs) {
-      const r = await runner.run(job, { dryRun });
+      const r = await runner.run(job, { dryRun, deadline });
       results.push(r);
       const { job: _j, ...summary } = r;
       if (r.ok) log.info(`[${job.name}] ok`, summary);

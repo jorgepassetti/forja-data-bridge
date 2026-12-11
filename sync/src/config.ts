@@ -46,6 +46,8 @@ export interface Config {
   stateDir: string;
   logDir: string;
   logRetentionDays: number;
+  /** Cada corrida deja de escribir pasado este tiempo (la tarea de Windows corta a los 30 min). */
+  maxRunMinutes: number;
   jobs: JobConfig[];
 }
 
@@ -128,6 +130,7 @@ export function parseConfig(raw: unknown, baseDir: string): Config {
     stateDir: abs(c.stateDir ?? './state'),
     logDir: abs(c.logDir ?? './logs'),
     logRetentionDays: Number(c.logRetentionDays ?? 14),
+    maxRunMinutes: Number(c.maxRunMinutes ?? 20),
     jobs,
   };
 }

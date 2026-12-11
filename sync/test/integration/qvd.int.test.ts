@@ -189,6 +189,18 @@ describe('sincronización desde QVD (reglas de HD)', () => {
     expect(await getDoc('erp_ventasDetalle/Server1-100-2')).toBeNull();
   });
 
+  it('pasado el tiempo máximo de la corrida no escribe más y lo deja para la próxima', () => {
+    const c = JSON.parse(readFileSync(join(dir, 'config.json'), 'utf8'));
+    c.maxRunMinutes = 0;
+    c.stateDir = join(dir, 'state-tiempo');
+    const otro = join(dir, 'config-tiempo.json');
+    writeFileSync(otro, JSON.stringify(c));
+    const r = runSync('run', ROBOT.password, otro);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toMatch(/\[clientes\] ok .*"written":0.*"more":true/);
+    expect(r.out).toContain('se alcanzó el tiempo máximo de la corrida');
+  });
+
   it('inspect-qvd muestra estructura y origen', () => {
     const r = spawnSync(process.execPath, [bundle, 'inspect-qvd', join(qvdDir, 'Ven_Clientes.qvd'), '--filas', '1'], { encoding: 'utf8' });
     expect(r.status).toBe(0);

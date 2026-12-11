@@ -43,7 +43,12 @@ export interface JobResult {
 
 export interface RunOptions {
   dryRun?: boolean;
+  /** Hora (ms) a partir de la cual no se escribe más: lo pendiente sigue en la próxima corrida. */
+  deadline?: number;
 }
+
+/** Cada cuánto se guarda el avance durante un job largo (si cortan el proceso, no se repite lo hecho). */
+const CHECKPOINT_MS = 2 * 60 * 1000;
 
 /** Hash estable del contenido de la fila (las claves se ordenan). */
 export function rowHash(row: Record<string, unknown>): string {
@@ -180,13 +185,20 @@ export class JobRunner {
     const synced: Record<string, string> = {};
     let pending: (Write & { id: string; h: string })[] = [];
     let tope = false;
+    let porTiempo = false;
     let ejemplo = false;
+    let ultimoGuardado = Date.now();
     const flush = async () => {
       if (!pending.length) return;
       if (!opts.dryRun) await this.fs.commit(pending);
       for (const w of pending) synced[w.id] = w.h;
       r.written += pending.length;
       pending = [];
+      if (!opts.dryRun && Date.now() - ultimoGuardado > CHECKPOINT_MS) {
+        // Avance parcial: lo ya escrito no se vuelve a escribir aunque el proceso se corte.
+        saveState(this.cfg.stateDir, job.name, { ...state, hashes: { ...state.hashes, ...synced } });
+        ultimoGuardado = Date.now();
+      }
     };
 
     for (const item of items) {
@@ -208,6 +220,10 @@ export class JobRunner {
       }
       if (r.written + pending.length >= job.maxWritesPerRun) {
         tope = true;
+        continue;
+      }
+      if (opts.deadline && Date.now() > opts.deadline) {
+        tope = porTiempo = true;
         continue;
       }
       if (opts.dryRun && !ejemplo) {
@@ -242,7 +258,11 @@ export class JobRunner {
 
     if (tope) {
       r.more = true;
-      this.log.warn(`[${job.name}] se alcanzó maxWritesPerRun (${job.maxWritesPerRun}); continúa en la próxima corrida`);
+      this.log.warn(
+        porTiempo
+          ? `[${job.name}] se alcanzó el tiempo máximo de la corrida; continúa en la próxima`
+          : `[${job.name}] se alcanzó maxWritesPerRun (${job.maxWritesPerRun}); continúa en la próxima corrida`,
+      );
     }
     if (!opts.dryRun) {
       state.hashes = synced;

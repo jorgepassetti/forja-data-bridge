@@ -78,6 +78,7 @@ function parseConfig(raw, baseDir) {
     stateDir: abs(c.stateDir ?? "./state"),
     logDir: abs(c.logDir ?? "./logs"),
     logRetentionDays: Number(c.logRetentionDays ?? 14),
+    maxRunMinutes: Number(c.maxRunMinutes ?? 20),
     jobs
   };
 }
@@ -505,6 +506,7 @@ function acquireLock(dir, staleMs = 60 * 60 * 1e3) {
 var import_node_crypto = require("node:crypto");
 var import_node_module = require("node:module");
 var import_node_path4 = require("node:path");
+var CHECKPOINT_MS = 2 * 60 * 1e3;
 function rowHash(row) {
   const norm = (v) => {
     if (v instanceof Date) return v.toISOString();
@@ -622,13 +624,19 @@ var JobRunner = class {
     const synced = {};
     let pending = [];
     let tope = false;
+    let porTiempo = false;
     let ejemplo = false;
+    let ultimoGuardado = Date.now();
     const flush = async () => {
       if (!pending.length) return;
       if (!opts.dryRun) await this.fs.commit(pending);
       for (const w of pending) synced[w.id] = w.h;
       r.written += pending.length;
       pending = [];
+      if (!opts.dryRun && Date.now() - ultimoGuardado > CHECKPOINT_MS) {
+        saveState(this.cfg.stateDir, job.name, { ...state, hashes: { ...state.hashes, ...synced } });
+        ultimoGuardado = Date.now();
+      }
     };
     for (const item of items) {
       r.read++;
@@ -649,6 +657,10 @@ var JobRunner = class {
       }
       if (r.written + pending.length >= job.maxWritesPerRun) {
         tope = true;
+        continue;
+      }
+      if (opts.deadline && Date.now() > opts.deadline) {
+        tope = porTiempo = true;
         continue;
       }
       if (opts.dryRun && !ejemplo) {
@@ -679,7 +691,9 @@ var JobRunner = class {
     }
     if (tope) {
       r.more = true;
-      this.log.warn(`[${job.name}] se alcanz\xF3 maxWritesPerRun (${job.maxWritesPerRun}); contin\xFAa en la pr\xF3xima corrida`);
+      this.log.warn(
+        porTiempo ? `[${job.name}] se alcanz\xF3 el tiempo m\xE1ximo de la corrida; contin\xFAa en la pr\xF3xima` : `[${job.name}] se alcanz\xF3 maxWritesPerRun (${job.maxWritesPerRun}); contin\xFAa en la pr\xF3xima corrida`
+      );
     }
     if (!opts.dryRun) {
       state.hashes = synced;
@@ -739,8 +753,9 @@ async function cmdRun(cfg, log, dryRun) {
     const fs = newFirestore(cfg);
     const results = [];
     const runner = new JobRunner(cfg, fs, log);
+    const deadline = startedAt.getTime() + cfg.maxRunMinutes * 6e4;
     for (const job of cfg.jobs) {
-      const r = await runner.run(job, { dryRun });
+      const r = await runner.run(job, { dryRun, deadline });
       results.push(r);
       const { job: _j, ...summary } = r;
       if (r.ok) log.info(`[${job.name}] ok`, summary);
